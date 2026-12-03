@@ -96,8 +96,8 @@ impl FilmFormat {
     /// The format a holder ID implies, where the holder fixes it
     ///
     /// Returns `None` where the holder accepts more than one format, or where
-    /// the holder is unknown. A holder fixes it when it takes one film only, or
-    /// has a mask that selects the format
+    /// the holder is unknown. A holder fixes it when it is for one format only,
+    /// or when it has a mask that selects the format
     pub fn from_holder(holder_id: u8) -> Option<Self> {
         match holder_id {
             0x12 => Some(Self::F16),  // FH-816
@@ -118,8 +118,7 @@ impl FilmFormat {
     /// or is unknown. Used to offer the operator a choice
     pub fn choices_for_holder(holder_id: u8) -> Option<&'static [Self]> {
         match holder_id {
-            // The Brownie holders: 120 film in all five of Nikon Scan's
-            // frame sizes (`CBrownieThumbManager::BaseFrameRect`)
+            // Nikon Scan gives the Brownie holders all five 120 frame sizes (`CBrownieThumbManager::BaseFrameRect`)
             0x16..=0x18 => Some(&[Self::F645, Self::F66, Self::F67, Self::F68, Self::F69]),
             _ => None,
         }

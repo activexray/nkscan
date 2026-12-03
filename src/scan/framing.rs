@@ -364,10 +364,7 @@ pub async fn discover_with(
     // Only the two mechanisms below need it, but both need it before they move
     let need_format = |session: &Session| FilmFormat::resolve(format, session.capabilities());
 
-    // An empty unit still runs a thumbnail pass, over its bare opening and with
-    // the opening's geometry, and measures noise as frames. The unit then
-    // refuses that frame table (05h-26h-00h). Ask first, which also refreshes
-    // the frame page a holder loaded since the session opened publishes
+    // An empty unit scans its opening. Then it refuses the frames from that scan with 05h-26h-00h.
     if !session.media_loaded().await? {
         return Err(Error::Media(Intervention::NoMedium));
     }

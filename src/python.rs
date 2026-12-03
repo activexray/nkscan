@@ -561,10 +561,7 @@ impl PySession {
     fn with<T>(&self, f: impl FnOnce(&mut RustSession) -> Result<T, Error>) -> PyResult<T> {
         let mut guard = match self.0.lock() {
             Ok(guard) => guard,
-            // A call panicked while it held the session, so what the unit and
-            // the session last agreed on is unknown. Close it, which releases
-            // the unit, rather than fail every later call until the program
-            // restarts: a new session starts from what the unit says
+            // After a panic, the session state is unknown. Close the session to release the unit.
             Err(poisoned) => {
                 self.0.clear_poison();
                 let mut guard = poisoned.into_inner();

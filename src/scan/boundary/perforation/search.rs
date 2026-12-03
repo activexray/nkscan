@@ -69,7 +69,7 @@ pub(crate) fn search(mut img: Gray, n: usize, negative: bool) -> Option<Vec<(i64
     let (mut starts, reliable) = search.detect(acc, &local);
     starts.sort_unstable();
     let starts = search.filter_by_pitch(starts, &reliable);
-    // As in the 120 search: no gap found is no frame found
+    // `ComplementBoundary` needs one boundary or more. Thus no gap gives no frames.
     if starts.is_empty() {
         return Some(Vec::new());
     }

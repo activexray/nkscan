@@ -59,8 +59,7 @@ fn every_120_strip_is_searched_as_nikon_searches_it() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// A strip with no gap between frames, here noise, measures no frames. Before,
-/// `ComplementBoundary` indexed its empty boundary list and panicked (#1766)
+/// A strip with no gap between frames gives no frames
 #[test]
 fn a_strip_with_no_gap_has_no_frames() {
     let (rows, cols) = (186, 120);

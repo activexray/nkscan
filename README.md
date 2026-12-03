@@ -145,7 +145,7 @@ If you test with a ⚠️-marked scanner/adapter combo and it works, please send
 | Scanner \ Holder | 835M | 835S | 869S  | 869G  | 869GR  | 869M | 816 | 8G1 |
 |------------------|:----:|:----:|:-----:|:-----:|:------:|:----:|:---:|:---:|
 | Super Coolscan 9000 (LS-9000 ED)   | ⚠️  |  ✅   | ✅   | ⚠️   |  ⚠️   |  ⚠️ | ⚠️ |  ⚠️ |
-| Super Coolscan 8000 (LS-8000 ED)   | ⚠️  |  ⚠️   | ✅   | ✅   |  ⚠️   |  ⚠️ | ⚠️ |  ⚠️ |
+| Super Coolscan 8000 (LS-8000 ED)   | ⚠️  |  ✅   | ✅   | ✅   |  ⚠️   |  ⚠️ | ⚠️ |  ⚠️ |
 
 ### 35mm Scanners
 

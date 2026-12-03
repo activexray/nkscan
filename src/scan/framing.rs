@@ -18,6 +18,7 @@ use crate::{
             other::DataTypes,
         },
         data::{Boundary, FrameTable, Op, Rect},
+        sense::Intervention,
         decode::{Image, Samples},
         window::Channel,
     },
@@ -363,6 +364,13 @@ pub async fn discover_with(
     // Only the two mechanisms below need it, but both need it before they move
     let need_format = |session: &Session| FilmFormat::resolve(format, session.capabilities());
 
+    // An empty unit still runs a thumbnail pass, over its bare opening and with
+    // the opening's geometry, and measures noise as frames. The unit then
+    // refuses that frame table (05h-26h-00h). Ask first, which also refreshes
+    // the frame page a holder loaded since the session opened publishes
+    if !session.media_loaded().await? {
+        return Err(Error::Media(Intervention::NoMedium));
+    }
     let mechanism = Framing::choose(session.capabilities());
     debug!(?mechanism, "frame discovery");
 

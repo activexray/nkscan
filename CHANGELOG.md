@@ -5,6 +5,15 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- The FH-869M, FH-869S and FH-869G holders offer all five 120 formats: 645, 66, 67, 68 and 69. Before, `FilmFormat::choices` gave only 66, 67 and 69, and an automatic format refused 6x4.5 film with `try: 66, 67, 69` (NegPy #1717).
+- The FH-835M and FH-835S holders set the format to 135. Before, nkscan offered the 120 formats for these 35mm holders, and an automatic format failed.
+- Frame discovery with no holder loaded stops with `No film or holder is loaded`. Before, the unit scanned its empty opening, nkscan measured frames in that scan, and the unit refused the frame table with `05h-26h-00h`. This occurred when a holder was put back in after an eject (NegPy #1766).
+- In Python, a panic in a session call closes that session. Before, every later call on the session panicked with `PoisonError`, until the program restarted. `close` also works after a panic.
+
 ## [0.21.0]
 
 ### Fixed

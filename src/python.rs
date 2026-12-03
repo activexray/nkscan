@@ -46,7 +46,7 @@ use std::{
     io,
     ops::ControlFlow,
     path::PathBuf,
-    sync::{Mutex, OnceLock},
+    sync::{Mutex, OnceLock, PoisonError},
 };
 use tracing_subscriber::{
     EnvFilter, Registry,
@@ -559,7 +559,21 @@ pub struct PySession(Mutex<Option<RustSession>>);
 
 impl PySession {
     fn with<T>(&self, f: impl FnOnce(&mut RustSession) -> Result<T, Error>) -> PyResult<T> {
-        let mut guard = self.0.lock().expect("not poisoned");
+        let mut guard = match self.0.lock() {
+            Ok(guard) => guard,
+            // A call panicked while it held the session, so what the unit and
+            // the session last agreed on is unknown. Close it, which releases
+            // the unit, rather than fail every later call until the program
+            // restarts: a new session starts from what the unit says
+            Err(poisoned) => {
+                self.0.clear_poison();
+                let mut guard = poisoned.into_inner();
+                *guard = None;
+                return Err(ScannerError::new_err(
+                    "session is closed: an earlier call on it panicked",
+                ));
+            }
+        };
         let session = guard.as_mut().ok_or_else(closed)?;
         Ok(f(session)?)
     }
@@ -940,7 +954,8 @@ impl PySession {
 
     /// Drop the hold on the scanner. A closed session refuses every other method
     fn close(&self) {
-        *self.0.lock().expect("not poisoned") = None;
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+        self.0.clear_poison();
     }
 
     fn __enter__(slf: Py<Self>) -> Py<Self> {

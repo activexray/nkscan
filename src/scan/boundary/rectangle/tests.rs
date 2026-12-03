@@ -58,3 +58,29 @@ fn every_120_strip_is_searched_as_nikon_searches_it() {
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+/// A strip with no gap between frames, here noise, measures no frames. Before,
+/// `ComplementBoundary` indexed its empty boundary list and panicked (#1766)
+#[test]
+fn a_strip_with_no_gap_has_no_frames() {
+    let (rows, cols) = (186, 120);
+    let mut seed = 1u64;
+    let plane = Vec::from_fn(rows * cols, |_| {
+        seed = seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        (seed >> 48) as u16
+    });
+    let image = Image {
+        colors: vec![&plane, &plane, &plane],
+        ir: &[],
+        rows,
+        cols,
+        stride: cols,
+        bits: 16,
+    };
+    assert_eq!(
+        frames(&image, Film::Negative, FilmFormat::F645, Some(STRIP_HOLDER)),
+        Some(Vec::new())
+    );
+}

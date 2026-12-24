@@ -9,9 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `--focus` sets how each frame is focused: `auto`, the default, `hold` to leave the lens where it is, or a lens position to drive it to (#49).
 - `--meter-crop` meters a smaller area in the center of the frame. The value is the fraction to cut off the width and height of the native area, from 0 to 0.99. The native area is the one that Nikon Scan meters for the adapter, film and format. The default is 0, which is the full native area (#74).
 - `Metering::area` selects the part of the frame to meter: the native area with a crop, or a rectangle in fractions of the frame. In Python, `scan_frame` and `meter_frame` take the rectangle as `meter_area` (#74).
-
 - `nkscan calibrate`, `Session::calibrate` and `calibrate` in Python measure the shading correction again, as the Calibrate button of Nikon Scan does. Use it if scans show bands after the unit is on for a long time. It refuses to start with film or a holder loaded.
 
 ### Changed

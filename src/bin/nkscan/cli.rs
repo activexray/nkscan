@@ -1,5 +1,8 @@
 use clap::{Parser, Subcommand};
-use nkscan::{protocol::caps::film::FilmFormat, scan::profile};
+use nkscan::{
+    protocol::caps::film::FilmFormat,
+    scan::{focus::Focus, profile},
+};
 use profile::Film;
 use std::{path::PathBuf, str::FromStr, sync::LazyLock};
 use tracing_subscriber::filter::LevelFilter;
@@ -92,6 +95,10 @@ pub struct Scan {
     #[arg(long, default_value_t = 0.0, value_parser = parse_meter_crop)]
     pub meter_crop: f64,
 
+    /// How to focus each frame: auto, hold to leave the lens where it is, or a lens position to drive it to
+    #[arg(long, default_value = "auto", value_parser = parse_focus)]
+    pub focus: Focus,
+
     /// Resolution. Defaults to scanner maximum.
     #[arg(long)]
     pub dpi: Option<u16>,
@@ -144,6 +151,18 @@ fn parse_meter_crop(flag: &str) -> Result<f64, String> {
         .ok()
         .filter(|crop| (0.0..=0.99).contains(crop))
         .ok_or_else(|| format!("'{flag}' is not a number from 0 to 0.99"))
+}
+
+/// A `--focus` flag: a mode by name, or a lens position
+fn parse_focus(flag: &str) -> Result<Focus, String> {
+    match flag {
+        "auto" => Ok(Focus::default()),
+        "hold" => Ok(Focus::Hold),
+        _ => flag
+            .parse()
+            .map(Focus::At)
+            .map_err(|_| format!("'{flag}' is not auto, hold or a lens position")),
+    }
 }
 
 /// A log level flag, by name

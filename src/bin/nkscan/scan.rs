@@ -12,7 +12,6 @@ use nkscan::{
     protocol::decode::Samples,
     scan::{
         autoexpose::Exposures,
-        focus::Focus,
         frame::{self, Phase},
         framing::{self, Framing},
         meter::{Area, Metering},
@@ -110,6 +109,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
         lock_wb,
         lock_ae,
         meter_crop,
+        focus,
         dpi,
         samples,
         superfine,
@@ -300,7 +300,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
                 exposures: locked.as_ref(),
                 metering,
                 clean,
-                focus: Focus::default(),
+                focus,
             };
             let scanned = frame::scan_frame_with(
                 session,

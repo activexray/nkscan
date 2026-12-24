@@ -81,6 +81,11 @@ Options:
           
           [default: 0]
 
+      --focus <FOCUS>
+          How to focus each frame: auto, hold to leave the lens where it is, or a lens position to drive it to
+          
+          [default: auto]
+
       --dpi <DPI>
           Resolution. Defaults to scanner maximum
 

@@ -15,7 +15,7 @@ use nkscan::{
         focus::Focus,
         frame::{self, Phase},
         framing::{self, Framing},
-        meter::Metering,
+        meter::{Area, Metering},
         pass::Progress,
         profile::{self, Film},
         window::Recipe,
@@ -109,6 +109,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
         unlock_wb,
         lock_wb,
         lock_ae,
+        meter_crop,
         dpi,
         samples,
         superfine,
@@ -254,6 +255,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
         // Every frame on this strip is metered against the base its thumbnail measured
         let metering = Metering {
             lock_white_balance: hold_white_balance,
+            area: Area::Native { crop: meter_crop },
             format,
             base_density: discovery.base_density,
             ..Metering::new(film)

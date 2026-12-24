@@ -79,6 +79,10 @@ pub struct Scan {
     #[arg(long)]
     pub lock_ae: bool,
 
+    /// Autoexpose on a smaller area in the center of the frame. This is the fraction to cut off the width and height of the native area, from 0 to 0.99
+    #[arg(long, default_value_t = 0.0, value_parser = parse_meter_crop)]
+    pub meter_crop: f64,
+
     /// Resolution. Defaults to scanner maximum.
     #[arg(long)]
     pub dpi: Option<u16>,
@@ -123,6 +127,14 @@ pub struct Scan {
     /// Find the frames again, even if the film did not change since the last run
     #[arg(long)]
     pub rediscover: bool,
+}
+
+/// The fraction that `--meter-crop` cuts off
+fn parse_meter_crop(flag: &str) -> Result<f64, String> {
+    flag.parse()
+        .ok()
+        .filter(|crop| (0.0..=0.99).contains(crop))
+        .ok_or_else(|| format!("'{flag}' is not a number from 0 to 0.99"))
 }
 
 /// A log level flag, by name

@@ -9,7 +9,7 @@ use crate::{
         },
         window::{Channel, Flags, Window},
     },
-    scan::meter::{Metering, prescan_divisor},
+    scan::meter::{Area, Metering, prescan_divisor},
 };
 use std::collections::BTreeMap;
 
@@ -76,13 +76,16 @@ impl AutoExposure {
     ///
     /// No unit seen sets [`ScanKind::AE`] or `AE_WB`, so the two unit-side branches are not tested on hardware
     pub(crate) fn choose(caps: &Capabilities, metering: &Metering) -> Result<Self, Error> {
+        metering.area.check()?;
         let kinds = caps.set_window.kind;
         let lock_white_balance = metering.lock_white_balance;
+        // The unit cannot be told an area
+        let unit = metering.area == Area::default();
 
-        if lock_white_balance && kinds.contains(ScanKind::AE_WB) {
+        if unit && lock_white_balance && kinds.contains(ScanKind::AE_WB) {
             return Ok(Self::Unit(ScanKind::AE_WB));
         }
-        if !lock_white_balance && kinds.contains(ScanKind::AE) {
+        if unit && !lock_white_balance && kinds.contains(ScanKind::AE) {
             return Ok(Self::Unit(ScanKind::AE));
         }
 

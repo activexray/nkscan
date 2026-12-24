@@ -77,6 +77,25 @@ if not caps.film_formats:
 - `format`: the film format. On the LS-8000 and LS-9000, the format sets the part of the frame that is metered. On a 35mm unit, the adapter, the holder and the film set that part, and the format is used only when the adapter is not known.
 - `base_density`: `Discovery.base_density`, the film base density off the thumbnail. `None` uses Nikon Scan's defaults. On the LS-8000 and LS-9000, `Discovery.base_density` is always `None`, because Nikon Scan uses the defaults on these units.
 
+`meter_area` selects the part of the frame to meter: `(top, left, bottom, right)` in fractions of the frame, with the same axes as `frame`. `None` uses the native area, which is Nikon Scan's for the adapter, film and format. Infrared always uses the whole frame. Do not include the film holder or the perforations in the area, because they change the exposure:
+
+```python
+def fractions(frame, area):
+    """`area`, a rectangle in the same addresses as `frame`, as a `meter_area`"""
+    top, left, bottom, right = frame
+    height, width = bottom - top, right - left
+    return (
+        (area[0] - top) / height,
+        (area[1] - left) / width,
+        (area[2] - top) / height,
+        (area[3] - left) / width,
+    )
+
+session.scan_frame(frame, film=film, meter_area=(0.05, 0.05, 0.95, 0.95))
+```
+
+`top` and `bottom` are along the feed, which is the width of the scan. `left` and `right` are along the sensor, and `left` is the last row of the scan.
+
 `lock_white_balance` decides whether the channels are metered together or one at a time. It defaults to `Capabilities.locks_white_balance(film)`. Color negative meters each channel separately, which takes the orange mask off before the ADC. Slide, Kodachrome and black and white keep the factory balance. `caps.hardware_metering` is `False` on every unit seen, so metering happens here and not in the scanner.
 
 Every `scan_frame` meters its own frame unless it is handed `exposures`. To expose a batch the same way, meter one frame and pass its exposures to the rest. `meter_frame` meters without scanning; ask for `infrared` there if the scans take the infrared plane or clean:

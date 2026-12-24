@@ -24,7 +24,7 @@ use crate::{
         focus::{Focus, Focused},
         frame::{self, Phase},
         framing::{self, Framing},
-        meter::Metering,
+        meter::{Area, Metering},
         pass::Progress,
         profile::{self, Film},
         window::{MAX_SAMPLES, Recipe},
@@ -295,12 +295,25 @@ fn metering_from(
     format: Option<&str>,
     base_density: Option<(f64, f64, f64)>,
     lock_white_balance: Option<bool>,
+    meter_area: Option<(f64, f64, f64, f64)>,
 ) -> PyResult<Metering> {
     let mut metering = Metering::new(film.map(film_from_name).transpose()?.unwrap_or_default());
     metering.format = format_from_name(format)?;
     metering.base_density = base_density.map(|(r, g, b)| [r, g, b]);
     if let Some(lock) = lock_white_balance {
         metering.lock_white_balance = lock;
+    }
+    if let Some((top, left, bottom, right)) = meter_area {
+        metering.area = Area::Custom {
+            top,
+            left,
+            bottom,
+            right,
+        };
+        metering
+            .area
+            .check()
+            .map_err(|e| PyValueError::new_err(e.to_string()))?;
     }
     Ok(metering)
 }
@@ -729,6 +742,10 @@ impl PySession {
     /// `film` and `format` are as for `discover_frames`, and `base_density` is
     /// `Discovery.base_density`. `lock_white_balance` defaults to
     /// `Capabilities.locks_white_balance(film)`
+    ///
+    /// `meter_area` is the part of `frame` to meter the visible channels on:
+    /// `(top, left, bottom, right)` in fractions of `frame`, with the same axes.
+    /// `None` uses the native area, which is Nikon Scan's
     #[pyo3(signature = (
         frame,
         dpi=None,
@@ -743,6 +760,7 @@ impl PySession {
         exposures=None,
         focus=None,
         progress=None,
+        meter_area=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn scan_frame(
@@ -762,10 +780,11 @@ impl PySession {
         #[gen_stub(override_type(type_repr = "typing.Optional[typing.Union[builtins.int, tuple[builtins.float, builtins.float], typing.Literal['auto', 'hold']]]", imports = ("builtins", "typing")))]
         focus: Option<Bound<'_, PyAny>>,
         progress: Option<Py<PyAny>>,
+        meter_area: Option<(f64, f64, f64, f64)>,
     ) -> PyResult<PyScanResult> {
         let focus = focus_from(focus.as_ref())?;
         let frame = rect(frame);
-        let metering = metering_from(film, format, base_density, lock_white_balance)?;
+        let metering = metering_from(film, format, base_density, lock_white_balance, meter_area)?;
         let locked = exposures.map(|by_name| {
             let mut e = Exposures::default();
             for (name, value) in by_name {
@@ -840,8 +859,8 @@ impl PySession {
     /// the pass after it. Handing the result to `scan_frame` exposes any frame
     /// the way this one would be. `infrared` meters for a scan that takes the
     /// infrared plane or cleans, so the result carries that channel too.
-    /// `film`, `format`, `base_density` and `lock_white_balance` are
-    /// `scan_frame`'s
+    /// `film`, `format`, `base_density`, `lock_white_balance` and `meter_area`
+    /// are `scan_frame`'s
     #[pyo3(signature = (
         frame,
         infrared=false,
@@ -850,6 +869,7 @@ impl PySession {
         base_density=None,
         lock_white_balance=None,
         progress=None,
+        meter_area=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn meter_frame(
@@ -862,9 +882,10 @@ impl PySession {
         base_density: Option<(f64, f64, f64)>,
         lock_white_balance: Option<bool>,
         progress: Option<Py<PyAny>>,
+        meter_area: Option<(f64, f64, f64, f64)>,
     ) -> PyResult<HashMap<String, u32>> {
         let frame = rect(frame);
-        let metering = metering_from(film, format, base_density, lock_white_balance)?;
+        let metering = metering_from(film, format, base_density, lock_white_balance, meter_area)?;
 
         py.detach(move || {
             self.with(|session| {

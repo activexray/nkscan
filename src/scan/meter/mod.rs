@@ -17,6 +17,50 @@ use crate::{
 use negative::{COLOR_NEGATIVE, Crop, Inputs, MONOCHROME_NEGATIVE};
 use tracing::*;
 
+/// The part of the frame to meter the visible channels on. Infrared always uses the whole frame
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Area {
+    /// The area that Nikon Scan meters for the adapter, film and format, with the fraction `crop`
+    /// of its width and height cut off around its center. 0 is the full area, and `crop` is less than 1
+    Native { crop: f64 },
+    /// A rectangle in fractions of the frame, with the axes of [`Rect`](crate::protocol::data::Rect)
+    Custom {
+        top: f64,
+        left: f64,
+        bottom: f64,
+        right: f64,
+    },
+}
+
+impl Default for Area {
+    fn default() -> Self {
+        Self::Native { crop: 0.0 }
+    }
+}
+
+impl Area {
+    /// Refuse an area that is empty or not in the frame
+    pub(crate) fn check(self) -> Result<(), Error> {
+        let inside = |start: f64, end: f64| 0.0 <= start && start < end && end <= 1.0;
+        let valid = match self {
+            Self::Native { crop } => (0.0..1.0).contains(&crop),
+            Self::Custom {
+                top,
+                left,
+                bottom,
+                right,
+            } => inside(top, bottom) && inside(left, right),
+        };
+        match valid {
+            true => Ok(()),
+            false => Err(Error::Unsupported {
+                op: "metering area",
+                reason: format!("{self:?} is empty or is not in the frame"),
+            }),
+        }
+    }
+}
+
 /// How to meter a frame
 #[derive(Debug, Clone, Copy)]
 pub struct Metering {
@@ -26,7 +70,9 @@ pub struct Metering {
     pub lock_white_balance: bool,
     /// The film type, which sets the prescan exposure and how the prescan is read
     pub film: Film,
-    /// The frame format, which sets the measured crop; `None` measures the whole frame
+    /// The part of the frame to measure
+    pub area: Area,
+    /// The frame format, which sets the native area; `None` measures the whole frame
     pub format: Option<FilmFormat>,
     /// The film base density per channel off the thumbnail; `None` uses Nikon Scan's defaults
     pub base_density: Option<[f64; 3]>,
@@ -63,6 +109,7 @@ impl Metering {
             percentile: 1.0,
             lock_white_balance: Self::locks_white_balance(film),
             film,
+            area: Area::default(),
             format: None,
             base_density: None,
         }
@@ -237,9 +284,44 @@ impl Metering {
         }
     }
 
-    /// The measured crop in prescan pixels (LS5000.md3 Mac `1009e250`, LS4000.md3 `10034f6a`,
-    /// LS9000.md3 `1003a780`)
+    /// The measured crop in prescan pixels, from [`Self::area`]
     fn crop(&self, caps: &Capabilities, window: &Window, image: &Image) -> Crop {
+        match self.area {
+            Area::Native { crop } => {
+                let shrink = |(first, last): (usize, usize)| {
+                    let size = last - first + 1;
+                    let kept = ((size as f64 * (1.0 - crop)).round() as usize).clamp(1, size);
+                    let first = first + (size - kept) / 2;
+                    (first, first + kept - 1)
+                };
+                let native = self.native_crop(caps, window, image);
+                Crop {
+                    x: shrink(native.x),
+                    y: shrink(native.y),
+                }
+            }
+            Area::Custom {
+                top,
+                left,
+                bottom,
+                right,
+            } => {
+                let span = |start: f64, end: f64, size: usize| {
+                    let at = |v: f64| (v * size as f64).round() as usize;
+                    let first = at(start).min(size - 1);
+                    (first, at(end).clamp(first + 1, size) - 1)
+                };
+                Crop {
+                    x: span(left, right, image.rows),
+                    y: span(top, bottom, image.cols),
+                }
+            }
+        }
+    }
+
+    /// The native area in prescan pixels (LS5000.md3 Mac `1009e250`, LS4000.md3 `10034f6a`,
+    /// LS9000.md3 `1003a780`)
+    fn native_crop(&self, caps: &Capabilities, window: &Window, image: &Image) -> Crop {
         let ls40 = caps.address.x_axis.optical_dpi != 4000;
         let n = u32::from(prescan_divisor(caps));
         let device: Option<[u32; 4]> = match adapter_crop(caps, self.film) {
@@ -480,6 +562,93 @@ mod tests {
         assert_eq!(crop("Mount", Some("FH-G1"), Film::Positive), whole);
         assert_eq!(crop("Feeder", None, Film::Kodachrome), whole);
         assert_eq!(crop("240", None, Film::Positive), whole);
+    }
+
+    #[test]
+    fn the_area_moves_the_crop() {
+        let planes = vec![vec![0u16; 281 * 425]; 3];
+        let image = image(&planes);
+        let w = windows(&[1])[0].clone();
+        let mut caps = unit();
+        caps.identity.product = "LS-50 ED".into();
+        caps.adapter = Some("6Strip".into());
+        let crop = |area| {
+            let metering = Metering {
+                area,
+                ..Metering::new(Film::Negative)
+            };
+            let c = metering.crop(&caps, &w, &image);
+            (c.x, c.y)
+        };
+        let custom = |top, left, bottom, right| Area::Custom {
+            top,
+            left,
+            bottom,
+            right,
+        };
+        assert_eq!(crop(Area::Native { crop: 0.0 }), ((36, 245), (50, 375)));
+        assert_eq!(crop(Area::Native { crop: 0.5 }), ((88, 192), (131, 293)));
+        assert_eq!(crop(Area::Native { crop: 0.999 }), ((140, 140), (212, 212)));
+        assert_eq!(crop(custom(0.0, 0.0, 1.0, 1.0)), ((0, 280), (0, 424)));
+        // Top and bottom are along the feed, left and right are along the sensor
+        assert_eq!(crop(custom(0.2, 0.0, 0.4, 0.5)), ((0, 140), (85, 169)));
+        assert_eq!(
+            crop(custom(0.9999, 0.9999, 1.0, 1.0)),
+            ((280, 280), (424, 424))
+        );
+    }
+
+    #[test]
+    fn an_area_that_is_empty_or_not_in_the_frame_is_refused() {
+        let custom = |top, left, bottom, right| Area::Custom {
+            top,
+            left,
+            bottom,
+            right,
+        };
+        assert!(Area::default().check().is_ok());
+        assert!(custom(0.0, 0.0, 1.0, 1.0).check().is_ok());
+        for area in [
+            Area::Native { crop: 1.0 },
+            Area::Native { crop: -0.1 },
+            Area::Native { crop: f64::NAN },
+            custom(0.5, 0.0, 0.5, 1.0),
+            custom(0.0, 0.6, 1.0, 0.4),
+            custom(-0.1, 0.0, 1.0, 1.0),
+            custom(0.0, 0.0, 1.0, 1.1),
+        ] {
+            assert!(area.check().is_err(), "{area:?}");
+        }
+    }
+
+    /// Infrared reads a bright spot that is not in the area, and the visible channels do not
+    #[test]
+    fn only_the_visible_channels_use_the_area() {
+        let mut planes = vec![vec![8192u16; 281 * 425]; 4];
+        for plane in &mut planes {
+            plane[0] = 16000;
+        }
+        let base = [1000; 4];
+        let exposures = |area| {
+            let metering = Metering {
+                area,
+                ..Metering::new(Film::Positive)
+            };
+            let step = metering.step(&unit(), &image(&planes), &windows(&base), &base, 1);
+            let Step::Done(got) = step.unwrap() else {
+                panic!("one prescan");
+            };
+            got
+        };
+        let center = exposures(Area::Native { crop: 0.5 });
+        let whole = exposures(Area::Custom {
+            top: 0.0,
+            left: 0.0,
+            bottom: 1.0,
+            right: 1.0,
+        });
+        assert!(center[0] > whole[0], "{center:?} {whole:?}");
+        assert_eq!(center[3], whole[3]);
     }
 
     /// The LS-40 has its own 135 crop (LS4000.md3 `10035021`)

@@ -76,6 +76,11 @@ Options:
       --lock-ae
           Autoexpose the first frame and reuse that exposure across all frames
 
+      --meter-crop <METER_CROP>
+          Autoexpose on a smaller area in the center of the frame. This is the fraction to cut off the width and height of the native area, from 0 to 0.99
+          
+          [default: 0]
+
       --dpi <DPI>
           Resolution. Defaults to scanner maximum
 

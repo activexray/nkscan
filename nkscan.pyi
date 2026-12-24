@@ -369,7 +369,7 @@ class Session:
         or if the medium changed. Then call `discover_frames`. `format` and `film`
         are the arguments that `discover_frames` got
         """
-    def scan_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], dpi: typing.Optional[builtins.int] = None, samples: builtins.int = 1, superfine: builtins.bool = False, infrared: builtins.bool = False, clean: builtins.bool = False, film: typing.Optional[builtins.str] = None, format: typing.Optional[builtins.str] = None, base_density: typing.Optional[tuple[builtins.float, builtins.float, builtins.float]] = None, lock_white_balance: typing.Optional[builtins.bool] = None, exposures: typing.Optional[typing.Mapping[builtins.str, builtins.int]] = None, focus: typing.Optional[typing.Union[builtins.int, tuple[builtins.float, builtins.float], typing.Literal['auto', 'hold']]] = None, progress: typing.Optional[typing.Any] = None) -> ScanResult:
+    def scan_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], dpi: typing.Optional[builtins.int] = None, samples: builtins.int = 1, superfine: builtins.bool = False, infrared: builtins.bool = False, clean: builtins.bool = False, film: typing.Optional[builtins.str] = None, format: typing.Optional[builtins.str] = None, base_density: typing.Optional[tuple[builtins.float, builtins.float, builtins.float]] = None, lock_white_balance: typing.Optional[builtins.bool] = None, exposures: typing.Optional[typing.Mapping[builtins.str, builtins.int]] = None, focus: typing.Optional[typing.Union[builtins.int, tuple[builtins.float, builtins.float], typing.Literal['auto', 'hold']]] = None, progress: typing.Optional[typing.Any] = None, meter_area: typing.Optional[tuple[builtins.float, builtins.float, builtins.float, builtins.float]] = None) -> ScanResult:
         r"""
         Focus, meter, take the pass over `frame`, and optionally clean it
         
@@ -385,8 +385,12 @@ class Session:
         `film` and `format` are as for `discover_frames`, and `base_density` is
         `Discovery.base_density`. `lock_white_balance` defaults to
         `Capabilities.locks_white_balance(film)`
+        
+        `meter_area` is the part of `frame` to meter the visible channels on:
+        `(top, left, bottom, right)` in fractions of `frame`, with the same axes.
+        `None` uses the native area, which is Nikon Scan's
         """
-    def meter_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], infrared: builtins.bool = False, film: typing.Optional[builtins.str] = None, format: typing.Optional[builtins.str] = None, base_density: typing.Optional[tuple[builtins.float, builtins.float, builtins.float]] = None, lock_white_balance: typing.Optional[builtins.bool] = None, progress: typing.Optional[typing.Any] = None) -> builtins.dict[builtins.str, builtins.int]:
+    def meter_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], infrared: builtins.bool = False, film: typing.Optional[builtins.str] = None, format: typing.Optional[builtins.str] = None, base_density: typing.Optional[tuple[builtins.float, builtins.float, builtins.float]] = None, lock_white_balance: typing.Optional[builtins.bool] = None, progress: typing.Optional[typing.Any] = None, meter_area: typing.Optional[tuple[builtins.float, builtins.float, builtins.float, builtins.float]] = None) -> builtins.dict[builtins.str, builtins.int]:
         r"""
         Meter `frame` and answer the exposures `scan_frame` would scan it at
         
@@ -394,8 +398,8 @@ class Session:
         the pass after it. Handing the result to `scan_frame` exposes any frame
         the way this one would be. `infrared` meters for a scan that takes the
         infrared plane or cleans, so the result carries that channel too.
-        `film`, `format`, `base_density` and `lock_white_balance` are
-        `scan_frame`'s
+        `film`, `format`, `base_density`, `lock_white_balance` and `meter_area`
+        are `scan_frame`'s
         """
     def focus_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], focus: typing.Optional[typing.Union[builtins.int, tuple[builtins.float, builtins.float], typing.Literal['auto', 'hold']]] = None) -> tuple[builtins.str, typing.Optional[builtins.int]]:
         r"""

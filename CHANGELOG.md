@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `--meter-crop` meters a smaller area in the center of the frame. The value is the fraction to cut off the width and height of the native area, from 0 to 0.99. The native area is the one that Nikon Scan meters for the adapter, film and format. The default is 0, which is the full native area (#74).
+- `Metering::area` selects the part of the frame to meter: the native area with a crop, or a rectangle in fractions of the frame. In Python, `scan_frame` and `meter_frame` take the rectangle as `meter_area` (#74).
+
+### Changed
+
+- **Breaking:** `scan::meter::Metering` has the new public field `area`. Code that gives every field must also give this one.
+
 ## [0.21.1]
 
 ### Fixed

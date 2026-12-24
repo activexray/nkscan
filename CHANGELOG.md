@@ -5,24 +5,24 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.22.0]
 
 ### Added
 
-- `--focus` sets how each frame is focused: `auto`, the default, `hold` to leave the lens where it is, or a lens position to drive it to (#49).
-- `--meter-crop` meters a smaller area in the center of the frame. The value is the fraction to cut off the width and height of the native area, from 0 to 0.99. The native area is the one that Nikon Scan meters for the adapter, film and format. The default is 0, which is the full native area (#74).
-- `Metering::area` selects the part of the frame to meter: the native area with a crop, or a rectangle in fractions of the frame. In Python, `scan_frame` and `meter_frame` take the rectangle as `meter_area` (#74).
-- `nkscan calibrate`, `Session::calibrate` and `calibrate` in Python measure the shading correction again, as the Calibrate button of Nikon Scan does. Use it if scans show bands after the unit is on for a long time. It refuses to start with film or a holder loaded.
+- `--focus` selects how nkscan focuses each frame. `auto` is the default. `hold` does not move the lens. A number moves the lens to that position (#49).
+- `--meter-crop` meters a smaller area in the center of the frame. The value is the fraction of the width and the height that nkscan removes from the native area, from 0 to 0.99. The native area is the area that Nikon Scan meters for the adapter, the film and the format. The default is 0, which meters the full native area (#74).
+- `Metering::area` selects the part of the frame to meter. This is the native area with a crop, or a rectangle in fractions of the frame. In Python, `scan_frame` and `meter_frame` accept the rectangle as `meter_area` (#74).
+- `nkscan calibrate`, `Session::calibrate` and `calibrate` in Python measure the shading correction again, as the Calibrate button of Nikon Scan does. Use it if scans show bands after the unit is on for a long time. If film or a holder is in the unit, it does not start.
 
 ### Fixed
 
-- `Session::open` waits for a unit that reports a mechanical error (`02h-04h-02h`) at power-on and then initializes again, instead of failing (#69).
+- At power-on, a unit can report a mechanical error (`02h-04h-02h`) and then initialize again. `Session::open` now waits for the unit. Before, it failed (#69).
 
 ### Changed
 
 - Dust removal uses `fearless_simd` to select its vector instructions on x86, ARM and WebAssembly. On x86, the result does not change. A CPU with AVX-512 but without the Ice Lake set, such as Skylake-X or Cascade Lake, now uses AVX2. On such a CPU, dust removal takes approximately 15% more time.
 - **Breaking:** `protocol::sense::Intervention` has the new variant `MediumLoaded`.
-- **Breaking:** `scan::meter::Metering` has the new public field `area`. Code that gives every field must also give this one.
+- **Breaking:** `scan::meter::Metering` has the new public field `area`. Code that sets every field must also set this field.
 
 ## [0.21.1]
 

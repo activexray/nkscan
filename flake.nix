@@ -115,11 +115,15 @@
         # Devshell
         devShells.default = craneLib.devShell {
           checks = self.checks.${system};
-          packages = with pkgs; [
-            cargo-outdated
-            maturin
-            pythonEnv
-          ];
+          # samply profiles on Linux and macOS, perf reports in a terminal
+          packages = with pkgs;
+            [
+              cargo-outdated
+              maturin
+              pythonEnv
+              samply
+            ]
+            ++ lib.optionals stdenv.hostPlatform.isLinux [perf];
         };
 
         # Flake entrypoint

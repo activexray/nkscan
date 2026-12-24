@@ -81,8 +81,9 @@ gloo-timers = { version = "0.4", features = ["futures"] }
 nix = { version = "0.32", features = ["ioctl"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
+  "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_IO",
   "Win32_System_Console",

@@ -22,3 +22,6 @@ thumb.pgm
 
 # Reverse-engineering notes, kept local
 docs/nikon-scan-thumbnail-re.md
+
+# Wheels and the sdist that maturin writes
+/dist

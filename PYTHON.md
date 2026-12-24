@@ -132,6 +132,10 @@ for frame in frames:
 
 `ScanResult.focus_position` gives the lens position during the scan. To control the lens directly, use `autofocus(x, y)`, `focus_to(position)` and `focus_position()`.
 
+## Calibrate
+
+The shading correction drifts while the unit is on, and the drift shows as bands in a scan. `session.calibrate()` measures it again, as the Calibrate button of Nikon Scan does. Remove the film or the holder first, or it raises `MediaError`. It can take 2 minutes.
+
 ## Check the result
 
 `ScanResult.complete` is `True` if all blocks of the pass arrived. `ScanResult.blocks` gives the number of blocks that arrived. If a pass is short, the planes contain data only for those blocks.

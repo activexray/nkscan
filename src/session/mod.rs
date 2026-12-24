@@ -69,6 +69,9 @@ const MAX_COOPERATION: usize = 16;
 /// Long enough for a full-length stage move
 pub(crate) const MOVE_TIMEOUT: Duration = Duration::from_secs(180);
 
+/// Nikon Scan says that the calibration takes 2 minutes, and this leaves a margin
+const CALIBRATION_TIMEOUT: Duration = Duration::from_secs(300);
+
 /// What one chunk of a pass already in flight gets
 ///
 /// Reading the remainder off a cancelled pass has none of a first read's
@@ -362,6 +365,35 @@ impl Session {
             }
             Err(e) => Err(e),
         }
+    }
+
+    /// Measure the shading correction again, as the Calibrate button of Nikon Scan does
+    ///
+    /// The correction makes the light and the CCD pixels even. It drifts with the temperature
+    /// of the unit, and the drift shows as bands in the scan. Nikon Scan ejects the film first only
+    /// for the IA-20 (LS5000.md3 Mac `10100da0`). This refuses loaded film on each adapter, so that
+    /// no film is in the light and the caller decides when the film moves
+    pub async fn calibrate(&mut self) -> Result<(), Error> {
+        if !self.caps.features.execute.supports(Op::SetupShading) {
+            return Err(Error::Unsupported {
+                op: "calibration",
+                reason: "this unit does not offer it".into(),
+            });
+        }
+        if self.media_loaded().await? {
+            return Err(Error::Media(Intervention::MediumLoaded));
+        }
+        match self
+            .execute(Op::SetupShading, Operation::default(), CALIBRATION_TIMEOUT)
+            .await
+        {
+            // TEST UNIT READY reports the empty gate when the operation is complete
+            Ok(()) | Err(Error::Media(Intervention::NoMedium)) => {}
+            Err(e) => return Err(e),
+        }
+        // Nikon Scan also reads the curves again here
+        self.fetch_curves().await;
+        Ok(())
     }
 
     /// Stop an unread pass and release the unit. A browser cannot do this in `Drop`
@@ -793,6 +825,63 @@ mod tests {
             })
         ));
         assert_eq!(scans.load(Ordering::Relaxed), 2);
+    }
+
+    /// A session on a unit with or without film, and the operations that it was sent
+    fn gate(loaded: bool) -> (Session, Arc<std::sync::Mutex<Vec<u8>>>) {
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = sent.clone();
+        let (mut session, _) = asking(|| None);
+        session.caps.frames = None;
+        session.caps.ccd = None;
+        session.caps.features.execute =
+            crate::protocol::caps::other::ExecuteOps::of(&[Op::SetupShading]);
+        session.transport = Box::new(Unit(move |cdb: &[u8], _: &mut [u8]| {
+            let empty = match cdb[0] {
+                0x00 => !loaded,
+                0xE0 => {
+                    log.lock().unwrap().push(cdb[2]);
+                    false
+                }
+                0xC1 => false,
+                _ => panic!("the unit was not expecting {cdb:02X?}"),
+            };
+            Completion {
+                status: if empty {
+                    Status::CheckCondition
+                } else {
+                    Status::Good
+                },
+                sense: empty.then(|| Sense {
+                    key: 0x02,
+                    asc: 0x3A,
+                    ascq: 0x00,
+                    tsc: Some(0x01),
+                    ili: false,
+                    information: None,
+                    raw: Vec::new(),
+                }),
+                transferred: 0,
+            }
+        }));
+        (session, sent)
+    }
+
+    #[test]
+    fn calibration_refuses_loaded_film_and_sends_nothing() {
+        let (mut session, sent) = gate(true);
+        assert!(matches!(
+            block_on(session.calibrate()),
+            Err(Error::Media(Intervention::MediumLoaded))
+        ));
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_empty_unit_measures_its_shading() {
+        let (mut session, sent) = gate(false);
+        block_on(session.calibrate()).expect("the gate is empty");
+        assert_eq!(*sent.lock().unwrap(), [0xB0]);
     }
 
     /// Two jobs that alternate with no end stop at the cap

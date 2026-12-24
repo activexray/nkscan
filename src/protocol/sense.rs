@@ -120,6 +120,9 @@ pub enum Intervention {
     FilmOutOfStandard, // 0x03
     // 0x04 is "frame beyond the number of frames", which nobody has to touch
     // the scanner to fix, so it is `Refusal::FrameOutOfRange` instead
+    /// Not from the unit: the driver raises it before an operation that needs an empty gate
+    #[error("Film or a holder is loaded, remove it first")]
+    MediumLoaded,
     #[error("User intervention required with no additional details")]
     Unreported,
 }

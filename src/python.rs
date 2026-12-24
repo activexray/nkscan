@@ -645,6 +645,14 @@ impl PySession {
         py.detach(|| self.with(|s| block_on(s.load())))
     }
 
+    /// Measure the shading correction again, as the Calibrate button of Nikon Scan does
+    ///
+    /// Use this if scans show bands after the unit is on for a long time. It can take 2 minutes.
+    /// Raises `MediaError` if film or a holder is loaded
+    fn calibrate(&self, py: Python<'_>) -> PyResult<()> {
+        py.detach(|| self.with(|s| block_on(s.calibrate())))
+    }
+
     /// Find every frame on whatever is loaded
     ///
     /// `format` is one of "135", "half", "IX240", "16", "645", "66", "67",

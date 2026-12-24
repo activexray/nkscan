@@ -39,6 +39,15 @@ pub enum Action {
     Dump(Dump),
     /// Eject the loaded film or holder
     Eject(Eject),
+    /// Measure the shading correction again, if scans show bands. Remove the film first
+    Calibrate(Calibrate),
+}
+
+/// Measure the shading correction again
+#[derive(clap::Args)]
+pub struct Calibrate {
+    /// The scanner to calibrate. Optional, will default to the first found.
+    pub device: Option<String>,
 }
 
 /// Eject the loaded film or holder

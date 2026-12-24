@@ -1,6 +1,6 @@
 use clap::Parser;
 use cli::Cli;
-use nkscan::{device, transport::Transport};
+use nkscan::{device, session::Session, transport::Transport};
 use std::io::{IsTerminal, stderr};
 use tracing_subscriber::EnvFilter;
 
@@ -92,6 +92,14 @@ fn main() -> anyhow::Result<()> {
         }
         cli::Action::Dump(args) => pollster::block_on(dump::run(args))?,
         cli::Action::Eject(args) => pollster::block_on(eject::run(args))?,
+        cli::Action::Calibrate(args) => pollster::block_on(async {
+            let (device, transport) = open(args.device).await?;
+            let mut session = Session::open(transport).await?;
+            println!("Calibrating {device}. This can take 2 minutes");
+            session.calibrate().await?;
+            println!("Calibrated");
+            anyhow::Ok(())
+        })?,
     }
 
     // Donezo

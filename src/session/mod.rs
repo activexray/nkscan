@@ -58,7 +58,8 @@ pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 /// How long to wait before asking a busy unit again
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 
-/// How often to ask a unit that failed to start whether it has started again
+/// How often to ask a unit that failed to start whether it has started again. The restart takes
+/// several seconds, so one second adds little time
 const RESTART_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A unit that keeps asking is not going to start, so cap the re-issues
@@ -145,13 +146,11 @@ impl Session {
 
     /// Wait until the unit answers TEST UNIT READY
     ///
-    /// INQUIRY answers while the unit is still initializing, so probing says
-    /// nothing about readiness. Everything after this is a real command, and a
-    /// cold unit would spend the whole of the first one's budget not ready.
+    /// INQUIRY answers while the unit initializes, so probing does not show that the unit is ready.
+    /// A cold unit would use all of the next command's timeout before it is ready.
     ///
-    /// An empty unit answers this with no medium, which is a state to open
-    /// in rather than a failure: the caller is the one who decides whether
-    /// to wait for something to be loaded
+    /// An empty unit answers with no medium. That is not a failure: the caller decides whether to
+    /// wait for film
     async fn wait_for_start(&mut self) -> Result<(), Error> {
         let deadline = Instant::now() + READY_TIMEOUT;
         loop {
@@ -161,11 +160,7 @@ impl Session {
                     debug!("nothing is loaded");
                     return Ok(());
                 }
-                // A scan the last process holding the unit never read to the end
-                // stays valid and refuses everything, TEST UNIT READY included,
-                // until it is stopped. `abort()` is 2-13's unconditional stop, the
-                // same recovery `stop_stale_scan` reaches for at this same
-                // sense code, just against a command that can trip over it first
+                // A scan that the last process did not read to the end refuses every command until ABORT (2-13) stops it
                 Err(Error::Device(fault))
                     if matches!(*fault, Fault::Rejected(Refusal::OutOfSequence, _)) =>
                 {

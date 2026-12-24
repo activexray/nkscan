@@ -24,7 +24,9 @@ use crate::{
         curves::Curves,
         data::{CooperativeAction, FrameTable, Op, Operation},
         mode,
-        sense::{Activity, Change, Coop, Fault, Intervention, Outcome, Refusal, interpret},
+        sense::{
+            Activity, Change, Coop, Failure, Fault, Intervention, Outcome, Refusal, interpret,
+        },
     },
     transport::{self, Completion, Data, Transport},
 };
@@ -55,6 +57,9 @@ pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// How long to wait before asking a busy unit again
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How often to ask a unit that failed to start whether it has started again
+const RESTART_INTERVAL: Duration = Duration::from_secs(1);
 
 /// A unit that keeps asking is not going to start, so cap the re-issues
 ///
@@ -120,30 +125,7 @@ impl Session {
             unread: None,
             medium_changes: 0,
         };
-        // INQUIRY answers while the unit is still initializing, so probing says
-        // nothing about readiness. Everything below is a real command, and a
-        // cold unit would spend the whole of the first one's budget not ready.
-        //
-        // An empty unit answers this with no medium, which is a state to open
-        // in rather than a failure: the caller is the one who decides whether
-        // to wait for something to be loaded
-        match session.test_unit_ready(READY_TIMEOUT).await {
-            Ok(()) => {}
-            Err(Error::Media(Intervention::NoMedium)) => debug!("nothing is loaded"),
-            // A scan the last process holding the unit never read to the end
-            // stays valid and refuses everything, TEST UNIT READY included,
-            // until it is stopped. `abort()` is 2-13's unconditional stop, the
-            // same recovery `stop_stale_scan` below reaches for at this same
-            // sense code, just against a command that can trip over it first
-            Err(Error::Device(fault))
-                if matches!(*fault, Fault::Rejected(Refusal::OutOfSequence, _)) =>
-            {
-                debug!("a scan was still valid from the last process, stopping it");
-                session.abort().await?;
-                session.test_unit_ready(READY_TIMEOUT).await?;
-            }
-            Err(e) => return Err(e),
-        }
+        session.wait_for_start().await?;
         // Before RESERVE UNIT, not after: a scan the last program left open
         // refuses that too, and a refusal there is one nothing recovers from
         session.stop_stale_scan().await?;
@@ -159,6 +141,52 @@ impl Session {
         }
 
         Ok(session)
+    }
+
+    /// Wait until the unit answers TEST UNIT READY
+    ///
+    /// INQUIRY answers while the unit is still initializing, so probing says
+    /// nothing about readiness. Everything after this is a real command, and a
+    /// cold unit would spend the whole of the first one's budget not ready.
+    ///
+    /// An empty unit answers this with no medium, which is a state to open
+    /// in rather than a failure: the caller is the one who decides whether
+    /// to wait for something to be loaded
+    async fn wait_for_start(&mut self) -> Result<(), Error> {
+        let deadline = Instant::now() + READY_TIMEOUT;
+        loop {
+            match self.test_unit_ready(READY_TIMEOUT).await {
+                Ok(()) => return Ok(()),
+                Err(Error::Media(Intervention::NoMedium)) => {
+                    debug!("nothing is loaded");
+                    return Ok(());
+                }
+                // A scan the last process holding the unit never read to the end
+                // stays valid and refuses everything, TEST UNIT READY included,
+                // until it is stopped. `abort()` is 2-13's unconditional stop, the
+                // same recovery `stop_stale_scan` reaches for at this same
+                // sense code, just against a command that can trip over it first
+                Err(Error::Device(fault))
+                    if matches!(*fault, Fault::Rejected(Refusal::OutOfSequence, _)) =>
+                {
+                    debug!("a scan was still valid from the last process, stopping it");
+                    self.abort().await?;
+                    return self.test_unit_ready(READY_TIMEOUT).await;
+                }
+                // A unit that fails to start reports 02h-04h-02h, then starts again by itself
+                Err(Error::Device(fault))
+                    if matches!(*fault, Fault::Reported(Failure::Mechanism, _))
+                        && Instant::now() < deadline =>
+                {
+                    debug!(
+                        ?fault,
+                        "the unit did not start, waiting while it starts again"
+                    );
+                    sleep(RESTART_INTERVAL).await;
+                }
+                Err(e) => return Err(e),
+            }
+        }
     }
 
     /// Whether a holder is loaded
@@ -865,6 +893,37 @@ mod tests {
             }
         }));
         (session, sent)
+    }
+
+    /// A unit that fails to start is waited for while it starts again
+    #[test]
+    fn open_waits_while_a_unit_starts_again() {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let count = asked.clone();
+        let (mut session, _) = asking(|| None);
+        session.transport = Box::new(Unit(move |cdb: &[u8], _: &mut [u8]| {
+            assert_eq!(cdb[0], 0x00, "only TEST UNIT READY is expected");
+            let failed = count.fetch_add(1, Ordering::Relaxed) < 2;
+            Completion {
+                status: if failed {
+                    Status::CheckCondition
+                } else {
+                    Status::Good
+                },
+                sense: failed.then(|| Sense {
+                    key: 0x02,
+                    asc: 0x04,
+                    ascq: 0x02,
+                    tsc: None,
+                    ili: false,
+                    information: None,
+                    raw: Vec::new(),
+                }),
+                transferred: 0,
+            }
+        }));
+        block_on(session.wait_for_start()).expect("the unit started the second time");
+        assert_eq!(asked.load(Ordering::Relaxed), 3);
     }
 
     #[test]

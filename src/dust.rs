@@ -4,6 +4,7 @@
 //! I don't care about matchin Nikon bit-for-bit. It need to look correct and not waste my time.
 
 use crate::scan::profile::Film;
+use fearless_simd::{Level, Select, Simd, SimdBase, dispatch};
 use rayon::prelude::*;
 use std::sync::LazyLock;
 
@@ -533,16 +534,6 @@ struct Local<'a> {
     r0: usize,
 }
 
-/// The four normalized convolutions at one pixel
-struct Levels {
-    /// `C_l`, the confidence mass
-    c: [f32; 4],
-    /// `P_l`, the gate pyramid
-    p: [f32; 4],
-    /// `L_l` per channel
-    l: [[f32; 4]; 3],
-}
-
 /// What one band rebuilt: offsets into its rows, and the new samples there
 #[derive(Default)]
 struct Rebuilt {
@@ -762,41 +753,70 @@ fn row_quantities(f: &Frame, local: &Local, slot: &mut [Padded], r: usize) {
 
 /// The rows `v[REACH + dy]` an octagon sums down at `x`: `wide[k - 1]` sums the rows `k` or more columns wide
 #[inline(always)]
-fn octagon_down(spans: &[(i32, i32, i32)], v: &[f32; RING], wide: &mut [Padded; REACH], x: usize) {
+fn octagon_down<S: Simd>(
+    simd: S,
+    spans: &[(i32, i32, i32)],
+    v: &[S::f32s; RING],
+    wide: &mut [Padded; REACH],
+    x: usize,
+) {
     let mut reach = 0;
     for &(_, _, r) in spans {
         reach = reach.max(r as usize);
     }
-    let mut sum = 0.0;
+    let mut sum = S::f32s::splat(simd, 0.0);
     for k in (1..=reach).rev() {
         for &(dy, _, r) in spans {
             if r as usize == k {
                 sum += v[REACH.wrapping_add_signed(dy as isize)];
             }
         }
-        wide[k - 1][x] = sum;
+        sum.store_slice(&mut wide[k - 1][x..][..S::f32s::LEN]);
     }
 }
 
 /// The octagon `spans` across the sums of [`octagon_down`]: column offset `dx` uses the rows for `max(|dx|, 1)`
 #[inline(always)]
-fn octagon_across(spans: &[(i32, i32, i32)], wide: &[Padded; REACH], out: &mut Row) {
+fn octagon_across<S: Simd>(
+    simd: S,
+    spans: &[(i32, i32, i32)],
+    wide: &[Padded; REACH],
+    out: &mut Row,
+) {
     let mut reach = 0;
     for &(_, _, r) in spans {
         reach = reach.max(r as usize);
     }
-    for x in 0..SPAN {
-        let mut sum = 0.0;
+    let n = S::f32s::LEN;
+    for x in (0..SPAN).step_by(n) {
+        let mut sum = S::f32s::splat(simd, 0.0);
         for dx in -(reach as isize)..=reach as isize {
-            sum += wide[dx.unsigned_abs().max(1) - 1][(x + REACH).wrapping_add_signed(dx)];
+            let row = &wide[dx.unsigned_abs().max(1) - 1];
+            sum += S::f32s::from_slice(simd, &row[(x + REACH).wrapping_add_signed(dx)..][..n]);
         }
-        out[x] = sum;
+        sum.store_slice(&mut out[x..][..n]);
     }
+}
+
+/// `TENT` over three vectors, as products added in order so that every vector width gives the same sums
+#[inline(always)]
+fn tent<S: Simd>(simd: S, a: S::f32s, b: S::f32s, c: S::f32s) -> S::f32s {
+    let w = |t: f32| S::f32s::splat(simd, t);
+    w(TENT[0]) * a + w(TENT[1]) * b + w(TENT[2]) * c
 }
 
 /// The level sums of row `y`, `[level][quantity]`. All levels sum down together, so each ring row is read once
 #[inline(always)]
-fn level_sums(ring: &[Padded], down: &mut Down, out: &mut [Row], r0: usize, r1: usize, y: usize) {
+fn level_sums<S: Simd>(
+    simd: S,
+    ring: &[Padded],
+    down: &mut Down,
+    out: &mut [Row],
+    r0: usize,
+    r1: usize,
+    y: usize,
+) {
+    let n = S::f32s::LEN;
     for qty in 0..QUANTITIES {
         let mut rows: [&Padded; RING] = [&PADDED_ZEROS; RING];
         for (i, row) in rows.iter_mut().enumerate() {
@@ -804,22 +824,20 @@ fn level_sums(ring: &[Padded], down: &mut Down, out: &mut [Row], r0: usize, r1: 
                 *row = &ring[(r % RING) * SLOT_ROWS + qty];
             }
         }
-        let Down { wide, tent } = down;
+        let Down { wide, tent: across } = down;
         let [box9, box5] = wide;
-        for x in 0..PADDED {
-            let mut v = [0.0; RING];
-            for (v, row) in v.iter_mut().zip(&rows) {
-                *v = row[x];
-            }
-            octagon_down(&LEVEL0, &v, box9, x);
-            octagon_down(&LEVEL1, &v, box5, x);
-            tent[x] = TENT[0] * v[REACH - 1] + TENT[1] * v[REACH] + TENT[2] * v[REACH + 1];
+        for x in (0..PADDED).step_by(n) {
+            let v = rows.map(|row| S::f32s::from_slice(simd, &row[x..][..n]));
+            octagon_down(simd, &LEVEL0, &v, box9, x);
+            octagon_down(simd, &LEVEL1, &v, box5, x);
+            tent(simd, v[REACH - 1], v[REACH], v[REACH + 1]).store_slice(&mut across[x..][..n]);
         }
-        octagon_across(&LEVEL0, box9, &mut out[qty]);
-        octagon_across(&LEVEL1, box5, &mut out[QUANTITIES + qty]);
-        for (x, out) in out[2 * QUANTITIES + qty].iter_mut().enumerate() {
-            let c = REACH + x;
-            *out = TENT[0] * tent[c - 1] + TENT[1] * tent[c] + TENT[2] * tent[c + 1];
+        octagon_across(simd, &LEVEL0, box9, &mut out[qty]);
+        octagon_across(simd, &LEVEL1, box5, &mut out[QUANTITIES + qty]);
+        let row = &mut out[2 * QUANTITIES + qty];
+        for x in (0..SPAN).step_by(n) {
+            let at = |dx: usize| S::f32s::from_slice(simd, &across[REACH + x - 1 + dx..][..n]);
+            tent(simd, at(0), at(1), at(2)).store_slice(&mut row[x..][..n]);
         }
     }
 }
@@ -863,39 +881,6 @@ struct RowView<'a> {
     density: [&'a Row; 3],
 }
 
-impl RowView<'_> {
-    /// The gate pyramid of `neighbor` (0 above, 1 here, 2 below, 3 left, 4 right) at `x`
-    #[inline(always)]
-    fn pyramid(&self, neighbor: usize, x: usize) -> [f32; 4] {
-        let p = &self.pyramids[neighbor];
-        [p[0][x], p[1][x], p[2][x], p[3][x]]
-    }
-
-    /// The four levels at `x`
-    #[inline(always)]
-    fn levels(&self, x: usize) -> Levels {
-        let mut out = Levels {
-            c: [0.0; 4],
-            p: self.pyramid(1, x),
-            l: [[0.0; 4]; 3],
-        };
-        for level in 0..SUMMED {
-            let w = self.sums[level][0][x];
-            let inv = if w > 0.0 { 1.0 / w } else { 0.0 };
-            out.c[level] = w * (1.0 / KERNEL_TOTAL[level]);
-            out.p[level] = self.sums[level][1][x] * inv;
-            for (ch, l) in out.l.iter_mut().enumerate() {
-                l[level] = self.sums[level][2 + ch][x] * inv;
-            }
-        }
-        out.c[3] = self.w[x];
-        for (l, density) in out.l.iter_mut().zip(self.density) {
-            l[3] = density[x];
-        }
-        out
-    }
-}
-
 /// Uniform `[0, 1)`, fixed per (pixel, channel).
 ///
 /// NOTE: we're not using a real RNG for perf reasons.
@@ -921,49 +906,75 @@ fn dither(x: f32, u: f32, channel: usize, eta: [f32; 2]) -> f32 {
     if inside { d } else { 0.0 }
 }
 
-/// The rebuilt densities at `x` before dither, with no branch so a row of it vectorizes
+/// The rebuilt densities of the columns `x..` before dither, one vector of each channel
 #[inline(always)]
-fn rebuild_at<const CROSS: bool>(p: &Params, v: &RowView, x: usize) -> [f32; 3] {
-    let center = v.levels(x);
-    let mut lo = [0.0f32; 4];
-    let mut hi = [0.0f32; 4];
+fn rebuild_at<S: Simd, const CROSS: bool>(
+    simd: S,
+    p: &Params,
+    v: &RowView,
+    x: usize,
+) -> [S::f32s; 3] {
+    let n = S::f32s::LEN;
+    let at = |row: &Row| S::f32s::from_slice(simd, &row[x..][..n]);
+    let splat = |k: f32| S::f32s::splat(simd, k);
+    let zero = splat(0.0);
+    let pyramid = |neighbor: usize| v.pyramids[neighbor].map(&at);
+
+    // The four normalized convolutions: `C_l` the confidence mass, `P_l` the gate pyramid, `L_l` per channel
+    let mut c = [zero; 4];
+    let mut gate = pyramid(1);
+    let mut l = [[zero; 4]; 3];
+    for level in 0..SUMMED {
+        let w = at(v.sums[level][0]);
+        let inv = w.simd_gt(zero).select(splat(1.0) / w, zero);
+        c[level] = w * splat(1.0 / KERNEL_TOTAL[level]);
+        gate[level] = at(v.sums[level][1]) * inv;
+        for (ch, l) in l.iter_mut().enumerate() {
+            l[level] = at(v.sums[level][2 + ch]) * inv;
+        }
+    }
+    c[3] = at(v.w);
+    for (l, density) in l.iter_mut().zip(v.density) {
+        l[3] = at(density);
+    }
+
+    let mut lo = [zero; 4];
+    let mut hi = [zero; 4];
     for level in 1..=3 {
-        lo[level] = center.p[level] - center.p[level - 1];
+        lo[level] = gate[level] - gate[level - 1];
         hi[level] = lo[level];
     }
-    // Left, right, above and below, by index, so the loop unrolls before it vectorizes
+    // Left, right, above and below, by index, so the loop unrolls
     if CROSS {
         for neighbor in [3, 4, 0, 2] {
-            let n = v.pyramid(neighbor, x);
+            let n = pyramid(neighbor);
             for level in 1..=3 {
                 let d = n[level] - n[level - 1];
-                (lo[level], hi[level]) = (lo[level].min(d), hi[level].max(d));
+                (lo[level], hi[level]) = (lo[level].min_precise(d), hi[level].max_precise(d));
             }
         }
     }
 
-    let mut out = [0.0; 3];
+    let mut out = [zero; 3];
     for (ch, out) in out.iter_mut().enumerate() {
         // the blurred base plus the light the 9x9 window lost
-        let mut a = center.l[ch][0] + p.gamma[ch] * (p.ir_ref - center.p[0]);
+        let mut a = l[ch][0] + splat(p.gamma[ch]) * (splat(p.ir_ref) - gate[0]);
 
         // Each detail band past the IR contrast, scaled by how much clean film the estimate used
         for level in 1..=3 {
-            let detail = (center.l[ch][level] - center.l[ch][level - 1]) * p.detail_gain;
+            let detail = (l[ch][level] - l[ch][level - 1]) * splat(p.detail_gain);
             let (a_hi, a_lo) = p.a[ch][level - 1];
+            let (a_hi, a_lo) = (splat(a_hi), splat(a_lo));
             // A band entirely below zero swaps them, so the larger coefficient always scales the edge further from zero
-            let (a_lo, a_hi) = if hi[level] < 0.0 {
-                (a_hi, a_lo)
-            } else {
-                (a_lo, a_hi)
-            };
+            let below = hi[level].simd_lt(zero);
+            let (a_lo, a_hi) = (below.select(a_hi, a_lo), below.select(a_lo, a_hi));
             let (lo_t, hi_t) = (a_lo * lo[level], a_hi * hi[level]);
-            // No branch, so it vectorizes. Every profile has `a_hi >= a_lo`, so `lo_t <= hi_t` and one term at most is not zero
-            let r = (detail - lo_t).min(0.0) + (detail - hi_t).max(0.0);
+            // Every profile has `a_hi >= a_lo`, so `lo_t <= hi_t` and one term at most is not zero
+            let r = (detail - lo_t).min_precise(zero) + (detail - hi_t).max_precise(zero);
             let confidence = match level {
-                1 => (2.0 * center.c[1]).min(1.0),
-                2 => center.c[2],
-                _ => center.c[3] * center.c[3],
+                1 => (splat(2.0) * c[1]).min_precise(splat(1.0)),
+                2 => c[2],
+                _ => c[3] * c[3],
             };
             a += r * confidence;
         }
@@ -975,7 +986,8 @@ fn rebuild_at<const CROSS: bool>(p: &Params, v: &RowView, x: usize) -> [f32; 3] 
 /// Rebuild row `y` into `dense` in vector lanes, then copy its masked pixels into `lanes`
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn rebuild_row(
+fn rebuild_row<S: Simd>(
+    simd: S,
     f: &Frame,
     p: &Params,
     v: &RowView,
@@ -993,13 +1005,15 @@ fn rebuild_row(
     }
     let [red, green, blue] = dense.get_disjoint_mut([0, 1, 2]).expect("three channels");
     // A constant in each, so neither loop loads the neighbors it does not use
-    if p.cross_beta {
-        for x in 0..SPAN {
-            [red[x], green[x], blue[x]] = rebuild_at::<true>(p, v, x);
-        }
-    } else {
-        for x in 0..SPAN {
-            [red[x], green[x], blue[x]] = rebuild_at::<false>(p, v, x);
+    let n = S::f32s::LEN;
+    for x in (0..SPAN).step_by(n) {
+        let rgb = if p.cross_beta {
+            rebuild_at::<S, true>(simd, p, v, x)
+        } else {
+            rebuild_at::<S, false>(simd, p, v, x)
+        };
+        for (out, rgb) in [&mut *red, &mut *green, &mut *blue].into_iter().zip(rgb) {
+            rgb.store_slice(&mut out[x..][..n]);
         }
     }
 
@@ -1223,9 +1237,16 @@ fn row_view<'a>(
     view
 }
 
-/// Steps 3 to 9 over rows `y0..y1`
+/// Steps 3 to 9 over rows `y0..y1`, compiled for the CPU features of `simd`
 #[inline(always)]
-fn clean_band(f: &Frame, p: &Params, s: &mut Scratch, y0: usize, y1: usize) -> Rebuilt {
+fn clean_band<S: Simd>(
+    simd: S,
+    f: &Frame,
+    p: &Params,
+    s: &mut Scratch,
+    y0: usize,
+    y1: usize,
+) -> Rebuilt {
     let (rows, cols) = (f.rows, f.cols);
     let (r0, r1) = (y0.saturating_sub(HALO), (y1 + HALO).min(rows));
     gate_and_weigh(f, p, &mut s.g, &mut s.w, r0, r1);
@@ -1274,7 +1295,7 @@ fn clean_band(f: &Frame, p: &Params, s: &mut Scratch, y0: usize, y1: usize) -> R
             filled += 1;
         }
         let slot = &mut sums[(yy % 2) * sums_len..][..sums_len];
-        level_sums(ring, down, slot, r0, r1, yy);
+        level_sums(simd, ring, down, slot, r0, r1, yy);
         gate_pyramid(
             slot,
             inner(&local.g[yy - r0]),
@@ -1283,14 +1304,14 @@ fn clean_band(f: &Frame, p: &Params, s: &mut Scratch, y0: usize, y1: usize) -> R
         );
         if let Some(y) = yy.checked_sub(1).filter(|y| (y0..y1).contains(y)) {
             let view = row_view(&local, sums, pyramids, ring, y, true);
-            rebuild_row(f, p, &view, dense, lanes, mask, &mut next, y);
+            rebuild_row(simd, f, p, &view, dense, lanes, mask, &mut next, y);
         }
     }
     // The frame's last row has no row below it
     if y1 == rows {
         let y = rows - 1;
         let view = row_view(&local, sums, pyramids, ring, y, false);
-        rebuild_row(f, p, &view, dense, lanes, mask, &mut next, y);
+        rebuild_row(simd, f, p, &view, dense, lanes, mask, &mut next, y);
     }
     let count = lanes.i.len();
     // A constant in each, so neither loop loads what it does not use
@@ -1322,43 +1343,6 @@ fn clean_band(f: &Frame, p: &Params, s: &mut Scratch, y0: usize, y1: usize) -> R
     out
 }
 
-/// [`clean_band`] compiled for the vector width of the CPU, chosen once per call by [`band_kernel`]
-type BandKernel = unsafe fn(&Frame, &Params, &mut Scratch, usize, usize) -> Rebuilt;
-
-fn band_portable(f: &Frame, p: &Params, s: &mut Scratch, y0: usize, y1: usize) -> Rebuilt {
-    clean_band(f, p, s, y0, y1)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx2,fma")]
-fn band_avx2(f: &Frame, p: &Params, s: &mut Scratch, y0: usize, y1: usize) -> Rebuilt {
-    clean_band(f, p, s, y0, y1)
-}
-
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,avx2,fma")]
-fn band_avx512(f: &Frame, p: &Params, s: &mut Scratch, y0: usize, y1: usize) -> Rebuilt {
-    clean_band(f, p, s, y0, y1)
-}
-
-/// The widest [`clean_band`] this CPU runs
-fn band_kernel() -> BandKernel {
-    #[cfg(target_arch = "x86_64")]
-    {
-        if is_x86_feature_detected!("avx512f")
-            && is_x86_feature_detected!("avx512bw")
-            && is_x86_feature_detected!("avx512vl")
-            && is_x86_feature_detected!("avx512dq")
-        {
-            return band_avx512;
-        }
-        if is_x86_feature_detected!("avx2") && is_x86_feature_detected!("fma") {
-            return band_avx2;
-        }
-    }
-    band_portable
-}
-
 /// Remove dust from a frame like magic, returning how many pixels it rebuilt
 ///
 /// [`calibrate`] measures `cal`, separately so a caller can retry a failed
@@ -1381,7 +1365,7 @@ pub fn clean(
         return 0;
     }
     let p = Params::new(opts, cal);
-    let kernel = band_kernel();
+    let level = Level::new();
 
     // Each tile rebuilds `step` columns and reads `SPAN`, a whole number of vectors with `COL_HALO` or more either side
     let tiles = cols.div_ceil(SPAN - 2 * COL_HALO);
@@ -1404,8 +1388,7 @@ pub fn clean(
                     left,
                     own: x0 - left..x1 - left,
                 };
-                // SAFETY: `band_kernel` picks a variant only when the CPU has its features
-                unsafe { kernel(&f, &p, s, y0, (y0 + BAND).min(rows)) }
+                dispatch!(level, simd => clean_band(simd, &f, &p, s, y0, (y0 + BAND).min(rows)))
             })
             .collect()
     };

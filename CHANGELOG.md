@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Dust removal uses `fearless_simd` to select its vector instructions on x86, ARM and WebAssembly. On x86, the result does not change. A CPU with AVX-512 but without the Ice Lake set, such as Skylake-X or Cascade Lake, now uses AVX2. On such a CPU, dust removal takes approximately 15% more time.
 - **Breaking:** `protocol::sense::Intervention` has the new variant `MediumLoaded`.
 - **Breaking:** `scan::meter::Metering` has the new public field `area`. Code that gives every field must also give this one.
 

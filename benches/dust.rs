@@ -11,10 +11,6 @@ fn main() {
     divan::main();
 }
 
-/// The real frame's shape: 6x9 at 4000 DPI
-const ROWS: usize = 8964;
-const COLS: usize = 8820;
-
 /// 35mm full-frame at 4000 DPI: 36x24mm. No captured frame table for this
 /// format is in the corpus (only 6x9), so this is the geometric size,
 /// `mm / 25.4 * dpi`, not a measured one
@@ -44,7 +40,8 @@ fn to_density(bencher: divan::Bencher, n: usize) {
         .bench_values(|samples| dust::to_density(&samples));
 }
 
-fn read_u16(path: &str) -> Option<Vec<u16>> {
+/// The samples of a 16-bit TIFF, and its rows and columns
+fn read_u16(path: &str) -> Option<(Vec<u16>, usize, usize)> {
     let file = std::fs::File::open(path)
         .inspect_err(|e| eprintln!("{path}: {e}"))
         .ok()?;
@@ -52,8 +49,12 @@ fn read_u16(path: &str) -> Option<Vec<u16>> {
         .inspect_err(|e| eprintln!("{path}: {e}"))
         .ok()?
         .with_limits(Limits::unlimited());
+    let (cols, rows) = decoder
+        .dimensions()
+        .inspect_err(|e| eprintln!("{path}: {e}"))
+        .ok()?;
     match decoder.read_image() {
-        Ok(DecodingResult::U16(v)) => Some(v),
+        Ok(DecodingResult::U16(v)) => Some((v, rows as usize, cols as usize)),
         Ok(other) => {
             eprintln!("{path}: not 16-bit samples ({other:?})");
             None
@@ -73,11 +74,14 @@ fn deinterleave3(chunky: &[u16]) -> Vec<Vec<u16>> {
         .collect()
 }
 
-static SCAN: LazyLock<Option<Samples>> = LazyLock::new(|| {
-    Some(Samples {
-        colors: deinterleave3(&read_u16("scan_1.tiff")?),
-        ir: read_u16("scan_1_IR.tiff"),
-    })
+/// The real scan, and its rows and columns
+static SCAN: LazyLock<Option<(Samples, usize, usize)>> = LazyLock::new(|| {
+    let (chunky, rows, cols) = read_u16("scan_1.tiff")?;
+    let samples = Samples {
+        colors: deinterleave3(&chunky),
+        ir: read_u16("scan_1_IR.tiff").map(|(ir, ..)| ir),
+    };
+    Some((samples, rows, cols))
 });
 
 /// The real AE prescan shape for medium format: 666x333 DPI, 1494 sensor
@@ -141,20 +145,21 @@ struct Prescan6 {
 }
 
 static SMALL_PRESCAN: LazyLock<Option<Prescan6>> = LazyLock::new(|| {
-    let samples = SCAN.as_ref()?;
+    let (samples, rows, cols) = SCAN.as_ref()?;
+    let (rows, cols) = (*rows, *cols);
     Some(Prescan6 {
         colors: samples
             .colors
             .iter()
-            .map(|p| decimate(p, 6, ROWS, COLS))
+            .map(|p| decimate(p, 6, rows, cols))
             .collect(),
-        ir: decimate(samples.ir.as_ref()?, 6, ROWS, COLS),
+        ir: decimate(samples.ir.as_ref()?, 6, rows, cols),
     })
 });
 
 #[divan::bench]
 fn clean(bencher: divan::Bencher) {
-    let (Some(samples), Some(pre)) = (SCAN.as_ref(), SMALL_PRESCAN.as_ref()) else {
+    let (Some((samples, rows, cols)), Some(pre)) = (SCAN.as_ref(), SMALL_PRESCAN.as_ref()) else {
         eprintln!("no scan_1.tiff/scan_1_IR.tiff at the repo root, skipping");
         return;
     };
@@ -172,14 +177,21 @@ fn clean(bencher: divan::Bencher) {
             let prescan = Prescan {
                 red: &pre.colors[0],
                 ir: &pre.ir,
-                rows: ROWS / 6,
-                cols: COLS / 6,
+                rows: rows / 6,
+                cols: cols / 6,
             };
             (r, g, b, ir, prescan)
         })
         .bench_values(|(mut r, mut g, mut b, ir, prescan)| {
             let cal = dust::calibrate(&prescan, Film::Positive).expect("clear film in the prescan");
-            dust::clean([&mut r, &mut g, &mut b], &ir, &cal, ROWS, COLS, &options())
+            dust::clean(
+                [&mut r, &mut g, &mut b],
+                &ir,
+                &cal,
+                *rows,
+                *cols,
+                &options(),
+            )
         });
 }
 

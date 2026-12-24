@@ -27,6 +27,7 @@ bitflags = "2"
 nusb = "0.2"
 tracing = "0.1"
 rayon = "1"
+fearless_simd = "1.4"
 
 # Python library dependencies
 pyo3 = { version = "0.30", optional = true, features = ["abi3-py313"] }

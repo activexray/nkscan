@@ -211,58 +211,75 @@ mod tests {
     use super::*;
 
     const COLS: usize = 36 * 40;
+    /// The LS-9000 row spacing at full resolution
     const GAP: usize = 12;
 
     /// A brightness ramp with grain, and `error` of the level added to each CCD row
-    fn plane(error: [f32; 3]) -> Vec<u16> {
+    fn plane(error: &[f32], gap: usize) -> Vec<u16> {
         let mut seed = 1u32;
         Vec::from_fn(600 * COLS, |i| {
             let (y, x) = (i / COLS, i % COLS);
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             let grain = (seed >> 16) as f32 / 65536.0 - 0.5;
             let level = 4000.0 + 40.0 * y as f32 + 3.0 * x as f32;
-            (level * (1.0 + 0.04 * grain) * (1.0 + error[x / GAP % 3])).round() as u16
+            (level * (1.0 + 0.04 * grain) * (1.0 + error[x / gap % error.len()])).round() as u16
         })
     }
 
-    fn pass(rows: usize, interleaving: ColorInterleaving) -> Pass {
+    fn pass(rows: usize, ccd: (u8, usize), interleaving: ColorInterleaving) -> Pass {
+        let (ccd_lines, gap) = ccd;
         let mut layout =
             crate::protocol::image::Layout::single_line(rows as u32, COLS as u32, vec![1]);
         layout.interleaving = interleaving;
-        layout.ccd_lines = 3;
-        layout.registration_gap = GAP as u32;
+        layout.ccd_lines = ccd_lines;
+        layout.registration_gap = gap as u32;
         Pass {
             layout,
             cooperation: vec![],
             complete: true,
-            blocks: COLS / (3 * GAP),
+            blocks: COLS / (usize::from(ccd_lines) * gap),
             rows,
             cols: COLS,
         }
     }
 
-    fn run(plane: Vec<u16>, interleaving: ColorInterleaving) -> Vec<u16> {
+    /// Deband `plane` from a sensor with `ccd` rows and row spacing
+    fn run(plane: Vec<u16>, ccd: (u8, usize), interleaving: ColorInterleaving) -> Vec<u16> {
         let mut samples = Samples {
             colors: vec![plane],
             ir: None,
         };
-        deband(&mut samples, &pass(600, interleaving));
+        deband(&mut samples, &pass(600, ccd, interleaving));
         samples.colors.remove(0)
     }
 
     #[test]
     fn the_step_between_the_rows_is_removed() {
-        let banded = plane([0.006, 0.0, -0.006]);
+        let banded = plane(&[0.006, 0.0, -0.006], GAP);
         assert!(Steps::measure(&banded, COLS, GAP, 3).largest() > 0.011);
 
-        let clean = run(banded, ColorInterleaving::MULTILINE_SIMULTANEOUS);
+        let clean = run(banded, (3, GAP), ColorInterleaving::MULTILINE_SIMULTANEOUS);
         assert!(Steps::measure(&clean, COLS, GAP, 3).largest() < 0.001);
+    }
+
+    /// The LS-5000 has 2 rows, one column apart at full resolution
+    #[test]
+    fn the_step_between_two_rows_is_removed() {
+        let banded = plane(&[0.004, -0.004], 1);
+        assert!(Steps::measure(&banded, COLS, 1, 2).largest() > 0.007);
+
+        let clean = run(banded, (2, 1), ColorInterleaving::MULTILINE_SIMULTANEOUS);
+        assert!(Steps::measure(&clean, COLS, 1, 2).largest() < 0.001);
     }
 
     #[test]
     fn rows_that_agree_stay_the_same() {
-        let flat = plane([0.0; 3]);
-        let out = run(flat.clone(), ColorInterleaving::MULTILINE_SIMULTANEOUS);
+        let flat = plane(&[0.0; 3], GAP);
+        let out = run(
+            flat.clone(),
+            (3, GAP),
+            ColorInterleaving::MULTILINE_SIMULTANEOUS,
+        );
         for (a, b) in flat.iter().zip(&out) {
             assert!(f32::from(a.abs_diff(*b)) <= 1.0 + 0.0005 * f32::from(*a));
         }
@@ -270,8 +287,12 @@ mod tests {
 
     #[test]
     fn a_single_line_pass_does_not_change() {
-        let banded = plane([0.006, 0.0, -0.006]);
-        let out = run(banded.clone(), ColorInterleaving::LINE_WITHOUT_DISTANCE);
+        let banded = plane(&[0.006, 0.0, -0.006], GAP);
+        let out = run(
+            banded.clone(),
+            (3, GAP),
+            ColorInterleaving::LINE_WITHOUT_DISTANCE,
+        );
         assert_eq!(out, banded);
     }
 
@@ -289,7 +310,11 @@ mod tests {
     fn a_plane_too_dark_to_measure_does_not_change() {
         let dark = vec![0u16; 600 * COLS];
         assert_eq!(
-            run(dark.clone(), ColorInterleaving::MULTILINE_SIMULTANEOUS),
+            run(
+                dark.clone(),
+                (3, GAP),
+                ColorInterleaving::MULTILINE_SIMULTANEOUS
+            ),
             dark
         );
     }

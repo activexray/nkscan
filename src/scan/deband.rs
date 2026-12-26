@@ -59,9 +59,6 @@ const HISTOGRAMS: usize = BINS * CELLS + 1;
 /// The cell of a zero error
 const ZERO: usize = CELLS / 2;
 
-/// The fewest lines to give a thread, so that its histograms cost less than its lines
-const LINES: usize = 64;
-
 /// The bin of `level`, not rounded. `None` below the darkest level to measure
 fn bin(level: f32) -> Option<f32> {
     let at = (level.log2() - FIRST_OCTAVE) * BINS_PER_OCTAVE;
@@ -78,17 +75,25 @@ struct Steps {
 impl Steps {
     /// Measure `plane`, which has `cols` columns in groups of `gap` for each of `rows` CCD rows
     fn measure(plane: &[u16], cols: usize, gap: usize, rows: usize) -> Self {
-        let step = (plane.len() / cols).div_ceil(MEASURED_PIXELS).max(1);
+        let lines = plane.len() / cols;
+        let step = lines.div_ceil(MEASURED_PIXELS).max(1);
+        // One set of histograms for each thread is sufficient
+        let per_thread = lines.div_ceil(step).div_ceil(rayon::current_num_threads());
         // Changes a difference to the other rows into a difference to the mean of all rows
         let share = (rows - 1) as f32 / rows as f32;
 
-        let empty = || vec![0u32; rows * HISTOGRAMS];
         let counts = plane
             .par_chunks_exact(cols)
             .step_by(step)
-            .with_min_len(LINES)
+            .with_min_len(per_thread)
             .fold(
-                || (empty(), vec![0.0; cols / gap], vec![0; cols / gap]),
+                || {
+                    (
+                        vec![0u32; rows * HISTOGRAMS],
+                        vec![0.0; cols / gap],
+                        vec![0; cols / gap],
+                    )
+                },
                 |(mut counts, mut groups, mut cells), line| {
                     average(line, gap, &mut groups);
                     find_cells(&groups, share, &mut cells);
@@ -100,10 +105,11 @@ impl Steps {
                 },
             )
             .map(|(counts, ..)| counts)
-            .reduce(empty, |mut a, b| {
+            .reduce_with(|mut a, b| {
                 a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
                 a
-            });
+            })
+            .unwrap_or_else(|| vec![0; rows * HISTOGRAMS]);
 
         let fits = (0..BINS)
             .filter_map(|n| {
@@ -138,16 +144,15 @@ impl Steps {
         }
     }
 
-    /// The corrected value of every sample of `row`
-    fn table(&self, row: usize) -> Vec<u16> {
-        (0..LEVELS)
-            .into_par_iter()
-            .map(|v| match v as u16 {
+    /// Fill `table` with the corrected value of every sample of `row`
+    fn fill(&self, row: usize, table: &mut [u16]) {
+        table.par_iter_mut().enumerate().for_each(|(v, out)| {
+            *out = match v as u16 {
                 // A clipped sample has no level to correct
                 u16::MAX => u16::MAX,
                 v => (f32::from(v) / (1.0 + self.at(row, f32::from(v)))).round() as u16,
-            })
-            .collect()
+            };
+        });
     }
 
     /// The largest difference between two rows
@@ -257,6 +262,7 @@ pub fn deband(samples: &mut Samples, pass: &Pass) {
         return;
     }
 
+    let mut tables = vec![vec![0; LEVELS]; rows];
     for (channel, plane) in layout.colors().zip(&mut samples.colors) {
         let steps = Steps::measure(plane, pass.cols, gap, rows);
         debug!(channel, ?steps, "CCD row steps");
@@ -265,7 +271,9 @@ pub fn deband(samples: &mut Samples, pass: &Pass) {
             "removing bands of up to {:.2}%",
             steps.largest() * 100.0
         );
-        let tables = Vec::from_fn(rows, |row| steps.table(row));
+        for (row, table) in tables.iter_mut().enumerate() {
+            steps.fill(row, table);
+        }
         plane.par_chunks_exact_mut(pass.cols).for_each(|line| {
             for (group, table) in line.chunks_mut(gap).zip(tables.iter().cycle()) {
                 for v in group {
@@ -380,8 +388,15 @@ mod tests {
             fits: vec![(4.5, vec![0.01, 0.0, -0.01])],
         };
         for row in 0..3 {
-            assert_eq!(steps.table(row)[LEVELS - 1], u16::MAX);
+            let mut table = vec![0; LEVELS];
+            steps.fill(row, &mut table);
+            assert_eq!(table[LEVELS - 1], u16::MAX);
         }
+    }
+
+    #[test]
+    fn a_plane_with_no_lines_has_no_steps() {
+        assert!(Steps::measure(&[], COLS, GAP, 3).fits.is_empty());
     }
 
     #[test]

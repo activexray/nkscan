@@ -1415,25 +1415,30 @@ pub fn clean(
     for first in (0..bands).step_by(batch) {
         let rebuilt = &mut rebuilt[..batch.min(bands - first) * tiles];
         let colors = color.each_ref().map(|plane| &**plane);
-        rebuilt.par_iter_mut().enumerate().for_each(|(job, out)| {
-            let (y0, x0) = ((first + job / tiles) * BAND, job % tiles * step);
-            let x1 = (x0 + step).min(cols);
-            let left = x0.saturating_sub(COL_HALO).min(cols - span);
-            let f = Frame {
-                ir,
-                colors,
-                rows,
-                cols: span,
-                pitch: cols,
-                left,
-                own: x0 - left..x1 - left,
-            };
-            let free = scratch.lock().expect("no tile panicked").pop();
-            let mut s = free.unwrap_or_default();
-            let y1 = (y0 + BAND).min(rows);
-            dispatch!(level, simd => clean_band(simd, &f, &p, &mut s, y0, y1, out));
-            scratch.lock().expect("no tile panicked").push(s);
-        });
+        // One tile at a time, or the batch waits for the thread that took a long run of them
+        rebuilt
+            .par_iter_mut()
+            .enumerate()
+            .with_max_len(1)
+            .for_each(|(job, out)| {
+                let (y0, x0) = ((first + job / tiles) * BAND, job % tiles * step);
+                let x1 = (x0 + step).min(cols);
+                let left = x0.saturating_sub(COL_HALO).min(cols - span);
+                let f = Frame {
+                    ir,
+                    colors,
+                    rows,
+                    cols: span,
+                    pitch: cols,
+                    left,
+                    own: x0 - left..x1 - left,
+                };
+                let free = scratch.lock().expect("no tile panicked").pop();
+                let mut s = free.unwrap_or_default();
+                let y1 = (y0 + BAND).min(rows);
+                dispatch!(level, simd => clean_band(simd, &f, &p, &mut s, y0, y1, out));
+                scratch.lock().expect("no tile panicked").push(s);
+            });
         count += rebuilt.iter().map(|r| r.at.len()).sum::<usize>();
 
         if first > 0 {

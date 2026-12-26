@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Dust removal uses approximately half the memory for its work: 100 MB, not 188 MB, for a 6x6 frame at 4000 dpi. If it calibrates on the full frame, it does not make copies of the planes. Before, these used 640 MB for that frame.
+- If a frame is larger than the one before it, the image buffers do not keep twice the memory that they need.
 - **Breaking:** `scan::frame::Options` has the new public field `deband`. Code that sets every field must also set this field.
 
 ## [0.22.0]

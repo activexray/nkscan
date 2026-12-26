@@ -66,10 +66,10 @@ impl Samples {
     }
 }
 
-/// Make `plane` hold `len` zeros
+/// Fill `plane` with `len` zeros
 ///
-/// A plane that is too small is released first. To grow it in place would hold
-/// both sizes at the same time, and then keep twice the memory it needs
+/// Release a plane that is too small first. To grow it in place needs the memory
+/// of both sizes at the same time, and then keeps twice the memory it needs
 fn resize(plane: &mut Vec<u16>, len: usize) {
     plane.clear();
     if plane.capacity() < len {

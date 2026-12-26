@@ -50,7 +50,7 @@ const DEVIATION: f32 = 1.4826;
 /// Histogram cells for each unit of error. A cell is much smaller than the grain
 const CELLS_PER_UNIT: f32 = 8192.0;
 
-/// Cells in one histogram, for errors to 0.125. The end cells also hold the larger errors
+/// Cells in one histogram, for errors to 0.125. The end cells also count the larger errors
 const CELLS: usize = 2048;
 
 /// Cells for one CCD row: a histogram for each bin, then one cell for the groups that we do not measure
@@ -70,6 +70,10 @@ fn bin(level: f32) -> Option<f32> {
 struct Steps {
     /// The bin center and the error of each row, darkest first
     fits: Vec<(f32, Vec<f32>)>,
+    /// The mean difference between the highest and the lowest row, over the measured groups
+    ///
+    /// The largest difference is usually in the film border, which has few groups
+    typical: f32,
 }
 
 impl Steps {
@@ -111,21 +115,26 @@ impl Steps {
             })
             .unwrap_or_else(|| vec![0; rows * HISTOGRAMS]);
 
+        let (mut total, mut groups) = (0.0, 0.0);
         let fits = (0..BINS)
             .filter_map(|n| {
-                let mut errors = counts
-                    .as_chunks::<HISTOGRAMS>()
-                    .0
-                    .iter()
-                    .map(|row| robust_mean(&row[n * CELLS..][..CELLS]))
+                let bins = counts.as_chunks::<HISTOGRAMS>().0.iter();
+                let bins = bins.map(|row| &row[n * CELLS..][..CELLS]);
+                let mut errors = bins
+                    .clone()
+                    .map(robust_mean)
                     .collect::<Option<Vec<f32>>>()?;
                 // What all rows have in common is the picture
                 let mean = errors.iter().sum::<f32>() / rows as f32;
                 errors.iter_mut().for_each(|e| *e -= mean);
+                let weight = bins.flatten().map(|&n| f64::from(n)).sum::<f64>();
+                total += weight * f64::from(spread(&errors));
+                groups += weight;
                 Some((n as f32 + 0.5, errors))
             })
             .collect();
-        Self { fits }
+        let typical = if groups > 0.0 { total / groups } else { 0.0 } as f32;
+        Self { fits, typical }
     }
 
     /// The error of `row` at `level`. The end fits continue past the measured levels
@@ -154,17 +163,12 @@ impl Steps {
             };
         });
     }
+}
 
-    /// The largest difference between two rows
-    fn largest(&self) -> f32 {
-        self.fits
-            .iter()
-            .map(|(_, e)| {
-                e.iter().copied().fold(f32::MIN, f32::max)
-                    - e.iter().copied().fold(f32::MAX, f32::min)
-            })
-            .fold(0.0, f32::max)
-    }
+/// The difference between the highest and the lowest of `errors`
+fn spread(errors: &[f32]) -> f32 {
+    errors.iter().copied().fold(f32::MIN, f32::max)
+        - errors.iter().copied().fold(f32::MAX, f32::min)
 }
 
 /// The darkest level to measure
@@ -268,8 +272,8 @@ pub fn deband(samples: &mut Samples, pass: &Pass) {
         debug!(channel, ?steps, "CCD row steps");
         info!(
             channel,
-            "removing bands of up to {:.2}%",
-            steps.largest() * 100.0
+            "removing bands of {:.2}% on average",
+            steps.typical * 100.0
         );
         for (row, table) in tables.iter_mut().enumerate() {
             steps.fill(row, table);
@@ -334,20 +338,36 @@ mod tests {
     #[test]
     fn the_step_between_the_rows_is_removed() {
         let banded = plane(&[0.006, 0.0, -0.006], GAP);
-        assert!(Steps::measure(&banded, COLS, GAP, 3).largest() > 0.011);
+        assert!(Steps::measure(&banded, COLS, GAP, 3).typical > 0.011);
 
         let clean = run(banded, (3, GAP), ColorInterleaving::MULTILINE_SIMULTANEOUS);
-        assert!(Steps::measure(&clean, COLS, GAP, 3).largest() < 0.001);
+        assert!(Steps::measure(&clean, COLS, GAP, 3).typical < 0.001);
     }
 
     /// The LS-5000 has 2 rows, one column apart at full resolution
     #[test]
     fn the_step_between_two_rows_is_removed() {
         let banded = plane(&[0.004, -0.004], 1);
-        assert!(Steps::measure(&banded, COLS, 1, 2).largest() > 0.007);
+        assert!(Steps::measure(&banded, COLS, 1, 2).typical > 0.007);
 
         let clean = run(banded, (2, 1), ColorInterleaving::MULTILINE_SIMULTANEOUS);
-        assert!(Steps::measure(&clean, COLS, 1, 2).largest() < 0.001);
+        assert!(Steps::measure(&clean, COLS, 1, 2).typical < 0.001);
+    }
+
+    /// The film border is dark, small, and has a larger step than the picture
+    #[test]
+    fn a_dark_border_does_not_set_the_typical_step() {
+        let border = 20 * COLS;
+        let mut banded = plane(&[0.001, 0.0, -0.001], GAP);
+        for (v, b) in banded[..border]
+            .iter_mut()
+            .zip(plane(&[0.01, 0.0, -0.01], GAP))
+        {
+            *v = b / 8;
+        }
+        let steps = Steps::measure(&banded, COLS, GAP, 3);
+        assert!(spread(&steps.fits[0].1) > 0.015);
+        assert!((0.001..0.004).contains(&steps.typical), "{}", steps.typical);
     }
 
     #[test]
@@ -386,6 +406,7 @@ mod tests {
     fn a_clipped_sample_stays_clipped() {
         let steps = Steps {
             fits: vec![(4.5, vec![0.01, 0.0, -0.01])],
+            typical: 0.02,
         };
         for row in 0..3 {
             let mut table = vec![0; LEVELS];

@@ -89,6 +89,7 @@ pub fn clean_frame(
         reason: "no clear film in this frame to calibrate against".into(),
     })?;
     debug!(?cal, step, "ICE calibration");
+    // Dust removal needs memory of its own, and does not use these
     drop((small_red, small_ir));
 
     let [pr, pg, pb] = samples

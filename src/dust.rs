@@ -6,7 +6,7 @@
 use crate::scan::profile::Film;
 use fearless_simd::{Level, Select, Simd, SimdBase, dispatch};
 use rayon::prelude::*;
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 
 // -----  constants
 
@@ -352,22 +352,22 @@ pub struct Calibration {
 /// Returns `None` when the prescan holds no clear film to measure against, which would otherwise divide by zero and poison the whole pass.
 /// Where no clear tile measures `c`, it uses the leakage ICE uses for `film`.
 pub fn calibrate(prescan: &Prescan, film: Film) -> Option<Calibration> {
-    // Log-densities of the red and IR channels
-    let d_r = to_density(prescan.red);
-    let d_ir = to_density(prescan.ir);
+    // Log-densities from the table, because a copy of each plane in density is twice its size
+    let lut = lut();
+    let density = |sample: u16| lut[usize::from(sample)];
 
     // 1. The two reference levels, IR^2-weighted so the mean leans toward the clearest pixels
-    let (num_r, num_ir, den) = (prescan.ir, &d_r, &d_ir)
+    let (num_r, num_ir, den) = (prescan.ir, prescan.red)
         .into_par_iter()
         // Find all the "clear" film by thresholding from TAU
-        .filter(|&(&ir, _, _)| f32::from(ir) > TAU)
+        .filter(|&(&ir, _)| f32::from(ir) > TAU)
         .fold(
             || (0.0f64, 0.0f64, 0.0f64),
-            |(num_r, num_ir, den), (&ir, &r, &ir_dens)| {
+            |(num_r, num_ir, den), (&ir, &red)| {
                 let w = f64::from(ir) * f64::from(ir);
                 (
-                    num_r + w * f64::from(r),
-                    num_ir + w * f64::from(ir_dens),
+                    num_r + w * f64::from(density(red)),
+                    num_ir + w * f64::from(density(ir)),
                     den + w,
                 )
             },
@@ -399,8 +399,8 @@ pub fn calibrate(prescan: &Prescan, film: Film) -> Option<Calibration> {
                 for dy in 0..8 {
                     for dx in 0..8 {
                         let i = idx(dy, dx);
-                        tile_r += d_r[i];
-                        tile_ir += d_ir[i];
+                        tile_r += density(prescan.red[i]);
+                        tile_ir += density(prescan.ir[i]);
                         tile_raw_ir += f32::from(prescan.ir[i]);
                     }
                 }
@@ -412,8 +412,8 @@ pub fn calibrate(prescan: &Prescan, film: Film) -> Option<Calibration> {
                     for dy in 0..4 {
                         for dx in 0..4 {
                             let i = idx(dy0 + dy, dx0 + dx);
-                            q_r += d_r[i];
-                            q_ir += d_ir[i];
+                            q_r += density(prescan.red[i]);
+                            q_ir += density(prescan.ir[i]);
                         }
                     }
                     let delta_r = q_r / 16.0 - tile_r / 64.0;
@@ -456,6 +456,10 @@ pub fn calibrate(prescan: &Prescan, film: Film) -> Option<Calibration> {
 
 /// Rows one task cleans
 const BAND: usize = 32;
+
+/// Bands to clean for each thread before their pixels go into the planes. A smaller
+/// batch uses less memory, but the threads wait for each other more times
+const BATCH: usize = 4;
 
 /// The columns a tile reads at most, so a band's working rows fit in L2
 const SPAN: usize = 256;
@@ -568,7 +572,7 @@ fn inner(row: &Padded) -> &Row {
     row[REACH..][..SPAN].try_into().expect("a row")
 }
 
-/// A thread's working rows, kept from tile to tile so a tile allocates only its output
+/// A tile's working rows, kept from tile to tile
 #[derive(Default)]
 struct Scratch {
     /// Steps 3 and 4 over the band's rows and halo, zero past both ends
@@ -1246,14 +1250,16 @@ fn clean_band<S: Simd>(
     s: &mut Scratch,
     y0: usize,
     y1: usize,
-) -> Rebuilt {
+    out: &mut Rebuilt,
+) {
     let (rows, cols) = (f.rows, f.cols);
     let (r0, r1) = (y0.saturating_sub(HALO), (y1 + HALO).min(rows));
     gate_and_weigh(f, p, &mut s.g, &mut s.w, r0, r1);
     decide(f, p, s, r0, y0, y1);
-    let mut out = Rebuilt::default();
     if s.mask.is_empty() {
-        return out;
+        out.at.clear();
+        out.rgb.clear();
+        return;
     }
 
     let Scratch {
@@ -1322,6 +1328,8 @@ fn clean_band<S: Simd>(
     }
     // Every pixel written, and the count moved only past the kept ones, so no branch
     let start = (y0 * f.pitch) as u32;
+    out.at.reserve_exact(count.saturating_sub(out.at.len()));
+    out.rgb.reserve_exact(count.saturating_sub(out.rgb.len()));
     out.at.resize(count, 0);
     out.rgb.resize(count, [0; 3]);
     let mut kept = 0;
@@ -1340,7 +1348,33 @@ fn clean_band<S: Simd>(
     }
     out.at.truncate(kept);
     out.rgb.truncate(kept);
-    out
+}
+
+/// Write what the bands from `first` rebuilt into the planes, `tiles` to a band
+fn write_back(
+    color: &mut [&mut [u16]; 3],
+    rebuilt: &[Rebuilt],
+    first: usize,
+    tiles: usize,
+    cols: usize,
+) {
+    let band = BAND * cols;
+    let [red, green, blue] = color.each_mut().map(|plane| &mut plane[first * band..]);
+    (
+        red.par_chunks_mut(band),
+        green.par_chunks_mut(band),
+        blue.par_chunks_mut(band),
+        rebuilt.par_chunks(tiles),
+    )
+        .into_par_iter()
+        .for_each(|(red, green, blue, rebuilt)| {
+            for rebuilt in rebuilt {
+                for (&at, &[r, g, b]) in rebuilt.at.iter().zip(&rebuilt.rgb) {
+                    let at = at as usize;
+                    (red[at], green[at], blue[at]) = (r, g, b);
+                }
+            }
+        });
 }
 
 /// Remove dust from a frame like magic, returning how many pixels it rebuilt
@@ -1349,7 +1383,7 @@ fn clean_band<S: Simd>(
 /// measurement at a different scale, or hold one across a strip the way
 /// --lock-ae holds an exposure
 pub fn clean(
-    color: [&mut [u16]; 3],
+    mut color: [&mut [u16]; 3],
     ir: &[u16],
     cal: &Calibration,
     rows: usize,
@@ -1370,47 +1404,46 @@ pub fn clean(
     // Each tile rebuilds `step` columns and reads `SPAN`, a whole number of vectors with `COL_HALO` or more either side
     let tiles = cols.div_ceil(SPAN - 2 * COL_HALO);
     let (step, span) = (cols.div_ceil(tiles), SPAN.min(cols));
-    // Every tile reads the planes as they scanned, so none writes until all have run
-    let rebuilt: Vec<Rebuilt> = {
-        let colors = [&*color[0], &*color[1], &*color[2]];
-        (0..rows.div_ceil(BAND) * tiles)
-            .into_par_iter()
-            .map_init(Scratch::default, |s, job| {
-                let (y0, x0) = (job / tiles * BAND, job % tiles * step);
-                let x1 = (x0 + step).min(cols);
-                let left = x0.saturating_sub(COL_HALO).min(cols - span);
-                let f = Frame {
-                    ir,
-                    colors,
-                    rows,
-                    cols: span,
-                    pitch: cols,
-                    left,
-                    own: x0 - left..x1 - left,
-                };
-                dispatch!(level, simd => clean_band(simd, &f, &p, s, y0, (y0 + BAND).min(rows)))
-            })
-            .collect()
-    };
+    let bands = rows.div_ceil(BAND);
+    let batch = (rayon::current_num_threads() * BATCH).min(bands);
 
-    let count = rebuilt.iter().map(|b| b.at.len()).sum();
-    let [red, green, blue] = color;
-    let band = BAND * cols;
-    (
-        red.par_chunks_mut(band),
-        green.par_chunks_mut(band),
-        blue.par_chunks_mut(band),
-        rebuilt.par_chunks(tiles),
-    )
-        .into_par_iter()
-        .for_each(|(red, green, blue, rebuilt)| {
-            for rebuilt in rebuilt {
-                for (&at, &[r, g, b]) in rebuilt.at.iter().zip(&rebuilt.rgb) {
-                    let at = at as usize;
-                    (red[at], green[at], blue[at]) = (r, g, b);
-                }
-            }
+    let scratch = Mutex::new(Vec::<Scratch>::new());
+    let mut rebuilt = Vec::from_fn(batch * tiles, |_| Rebuilt::default());
+    // The next batch reads the last band of this one as it scanned, so that band is written one batch later
+    let mut held = Vec::from_fn(tiles, |_| Rebuilt::default());
+    let mut count = 0;
+    for first in (0..bands).step_by(batch) {
+        let rebuilt = &mut rebuilt[..batch.min(bands - first) * tiles];
+        let colors = color.each_ref().map(|plane| &**plane);
+        rebuilt.par_iter_mut().enumerate().for_each(|(job, out)| {
+            let (y0, x0) = ((first + job / tiles) * BAND, job % tiles * step);
+            let x1 = (x0 + step).min(cols);
+            let left = x0.saturating_sub(COL_HALO).min(cols - span);
+            let f = Frame {
+                ir,
+                colors,
+                rows,
+                cols: span,
+                pitch: cols,
+                left,
+                own: x0 - left..x1 - left,
+            };
+            let free = scratch.lock().expect("no tile panicked").pop();
+            let mut s = free.unwrap_or_default();
+            let y1 = (y0 + BAND).min(rows);
+            dispatch!(level, simd => clean_band(simd, &f, &p, &mut s, y0, y1, out));
+            scratch.lock().expect("no tile panicked").push(s);
         });
+        count += rebuilt.iter().map(|r| r.at.len()).sum::<usize>();
+
+        if first > 0 {
+            write_back(&mut color, &held, first - 1, tiles, cols);
+        }
+        let (ready, last) = rebuilt.split_at_mut(rebuilt.len() - tiles);
+        write_back(&mut color, ready, first, tiles, cols);
+        held.swap_with_slice(last);
+    }
+    write_back(&mut color, &held, bands - 1, tiles, cols);
     count
 }
 
@@ -1526,6 +1559,16 @@ mod tests {
                 back / lost
             })
             .collect()
+    }
+
+    /// The batches of one thread end inside the frame, and those of 8 threads do not
+    #[test]
+    fn the_batches_do_not_change_the_result() {
+        let on = |threads| {
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+            pool.expect("a pool").install(|| recovered(&[0.03, 0.30]))
+        };
+        assert_eq!(on(1), on(8));
     }
 
     /// A scratch that takes 3% off the infrared is rebuilt, with the infrared

@@ -6,6 +6,7 @@ use crate::{
     scan::{
         autoexpose::Exposures,
         clean::clean_frame,
+        deband::deband,
         focus::{Focus, Focused},
         framing,
         meter::Metering,
@@ -30,16 +31,30 @@ pub enum Phase {
 }
 
 /// What to do beyond taking the pass
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy)]
 pub struct Options<'a> {
     /// Reuse an exposure already decided; `None` meters this frame fresh
     pub exposures: Option<&'a Exposures>,
     /// How to meter the frame; used only if `exposures` is `None`
     pub metering: Metering,
+    /// Remove the bands that the CCD rows leave in a multi-line pass. On by default
+    pub deband: bool,
     /// Run dust removal over the result in place
     pub clean: bool,
     /// How to focus before the pass
     pub focus: Focus,
+}
+
+impl Default for Options<'_> {
+    fn default() -> Self {
+        Self {
+            exposures: None,
+            metering: Metering::default(),
+            deband: true,
+            clean: false,
+            focus: Focus::default(),
+        }
+    }
 }
 
 /// What one frame's scan produced
@@ -104,6 +119,9 @@ pub async fn scan_frame_with(
     })
     .await?;
     samples.to_full_scale(pass.layout.sample_bits());
+    if options.deband {
+        deband(samples, &pass);
+    }
 
     let cleaned = options
         .clean

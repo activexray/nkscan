@@ -9,6 +9,7 @@ pub mod autoexpose;
 pub mod boundary;
 pub mod cache;
 pub mod clean;
+pub mod deband;
 pub mod focus;
 pub mod frame;
 pub mod framing;

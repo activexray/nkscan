@@ -754,6 +754,9 @@ impl PySession {
     /// `meter_area` is the part of `frame` to meter the visible channels on:
     /// `(top, left, bottom, right)` in fractions of `frame`, with the same axes.
     /// `None` uses the native area, which is Nikon Scan's
+    ///
+    /// `deband` removes the bands that the CCD rows can leave in a multi-line
+    /// scan. It does not change a single-line scan
     #[pyo3(signature = (
         frame,
         dpi=None,
@@ -769,6 +772,7 @@ impl PySession {
         focus=None,
         progress=None,
         meter_area=None,
+        deband=true,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn scan_frame(
@@ -789,6 +793,7 @@ impl PySession {
         focus: Option<Bound<'_, PyAny>>,
         progress: Option<Py<PyAny>>,
         meter_area: Option<(f64, f64, f64, f64)>,
+        deband: bool,
     ) -> PyResult<PyScanResult> {
         let focus = focus_from(focus.as_ref())?;
         let frame = rect(frame);
@@ -816,6 +821,7 @@ impl PySession {
                 let options = frame::Options {
                     exposures: locked.as_ref(),
                     metering,
+                    deband,
                     clean,
                     focus,
                 };

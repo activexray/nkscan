@@ -113,6 +113,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
         dpi,
         samples,
         superfine,
+        no_deband,
         frames,
         ir,
         clean,
@@ -299,6 +300,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
             let options = frame::Options {
                 exposures: locked.as_ref(),
                 metering,
+                deband: !no_deband,
                 clean,
                 focus,
             };

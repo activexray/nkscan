@@ -102,6 +102,9 @@ Options:
       --superfine
           Singleline CCD mode. Only supported on multiline CCD scanners
 
+      --no-deband
+          Keep the bands that the CCD rows can leave in a multiline scan. By default, nkscan removes them
+
       --frames <FRAMES>
           Which frame(s) to scan, comma separated. Defaults to all detected. Naming any stops after one holder rather than batching
 

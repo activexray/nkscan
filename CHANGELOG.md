@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- A multi-line scan no longer shows bands from the CCD rows. nkscan measures the step between the rows in each color of the image and removes it. A single-line scan (`--superfine`) does not change. To keep the bands, use `--no-deband`, or `deband=False` in Python.
+
+### Changed
+
+- **Breaking:** `scan::frame::Options` has the new public field `deband`. Code that sets every field must also set this field.
+
 ## [0.22.0]
 
 ### Added

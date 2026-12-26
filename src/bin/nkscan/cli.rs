@@ -111,6 +111,10 @@ pub struct Scan {
     #[arg(long)]
     pub superfine: bool,
 
+    /// Keep the bands that the CCD rows can leave in a multiline scan. By default, nkscan removes them.
+    #[arg(long)]
+    pub no_deband: bool,
+
     /// Which frame(s) to scan, comma separated. Defaults to all detected.
     /// Naming any stops after one holder rather than batching.
     #[arg(long, value_delimiter = ',')]

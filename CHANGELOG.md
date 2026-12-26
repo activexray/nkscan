@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Sometimes the default in-scanner debanding doesn't always work 100%. This release adds our own debanding pass by measuring the per-channel row variance across the CCD lines and corrects for it. This is enabled by default, can be disabled with `--no-deband`, and only runs on multi-line scans.
 
+### Fixed
+
+- On the LS-9000, a multi-sample scan with infrared does not read past the end of the image. Before, the unit refused that read with `05h-2Ch-00h`.
+
 ### Changed
 
 - **Breaking:** `scan::frame::Options` has the new public field `deband`. Code that sets every field must also set this field.

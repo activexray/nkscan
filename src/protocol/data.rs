@@ -951,12 +951,14 @@ impl CooperativeAction {
         }
     }
 
-    /// Whether any of `cooperations` raised `MultiLineRegistration`, the only
-    /// one that leaves seam bytes past what a layout's own count reaches
+    /// Whether any of `cooperations` raised `MultiLineRegistration` with a
+    /// gap, the only one that leaves seam bytes past what a layout's own count
+    /// reaches. The LS-9000 raises it with a zero record, reads no seams, and
+    /// refuses a READ past the end with 05h-2Ch-00h
     pub fn any_multiline_registration(cooperations: &[Self]) -> bool {
-        cooperations
-            .iter()
-            .any(|c| matches!(c, Self::Geometry(Coop::MultiLineRegistration, _)))
+        cooperations.iter().any(|c| {
+            matches!(c, Self::Geometry(Coop::MultiLineRegistration, g) if g.registration_gap > 0)
+        })
     }
 
     pub fn from_bytes(b: &[u8]) -> Option<Self> {
@@ -1133,6 +1135,7 @@ mod tests {
         let geometry = |ascq| {
             let mut b = [0u8; CooperativeAction::LENGTH];
             b[0] = ascq;
+            b[14] = 12;
             CooperativeAction::from_bytes(&b).unwrap()
         };
 
@@ -1144,6 +1147,14 @@ mod tests {
         assert!(CooperativeAction::any_multiline_registration(&[
             geometry(0x01),
             geometry(0x04), // MultiLineRegistration
+        ]));
+
+        // The LS-9000's own record, which leaves nothing past the end
+        let zero = CooperativeAction::from_bytes(&[
+            4, 9, 0x80, 4, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+        assert!(!CooperativeAction::any_multiline_registration(&[
+            zero.unwrap()
         ]));
     }
 

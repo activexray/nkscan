@@ -309,7 +309,7 @@ const MAGIC: f32 = (1u32 << (f32::MANTISSA_DIGITS - 1)) as f32;
 
 /// The whole number `v` in `[0, 2^23)` as an integer. Unlike `as`, it has no saturation, so a loop of it vectorizes
 #[inline(always)]
-fn integer(v: f32) -> u32 {
+pub(crate) fn integer(v: f32) -> u32 {
     (MAGIC + v).to_bits() - MAGIC.to_bits()
 }
 

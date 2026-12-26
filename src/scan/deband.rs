@@ -10,6 +10,7 @@
 //! over the full frame. The step does not average out.
 
 use crate::{
+    dust::integer,
     protocol::{caps::set_window::ColorInterleaving, decode::Samples},
     scan::pass::Pass,
 };
@@ -46,6 +47,21 @@ const OUTLIER: f32 = 3.0;
 /// The standard deviation of a normal distribution, over its median absolute deviation
 const DEVIATION: f32 = 1.4826;
 
+/// Histogram cells for each unit of error. A cell is much smaller than the grain
+const CELLS_PER_UNIT: f32 = 8192.0;
+
+/// Cells in one histogram, for errors to 0.125. The end cells also hold the larger errors
+const CELLS: usize = 2048;
+
+/// Cells for one CCD row: a histogram for each bin, then one cell for the groups that we do not measure
+const HISTOGRAMS: usize = BINS * CELLS + 1;
+
+/// The cell of a zero error
+const ZERO: usize = CELLS / 2;
+
+/// The fewest lines to give a thread, so that its histograms cost less than its lines
+const LINES: usize = 64;
+
 /// The bin of `level`, not rounded. `None` below the darkest level to measure
 fn bin(level: f32) -> Option<f32> {
     let at = (level.log2() - FIRST_OCTAVE) * BINS_PER_OCTAVE;
@@ -66,42 +82,36 @@ impl Steps {
         // Changes a difference to the other rows into a difference to the mean of all rows
         let share = (rows - 1) as f32 / rows as f32;
 
-        let mut bins = plane
+        let empty = || vec![0u32; rows * HISTOGRAMS];
+        let counts = plane
             .par_chunks_exact(cols)
             .step_by(step)
+            .with_min_len(LINES)
             .fold(
-                || vec![Vec::new(); BINS * rows],
-                |mut bins, line| {
-                    let groups: Vec<f32> = line
-                        .chunks_exact(gap)
-                        .map(|g| g.iter().map(|&v| f32::from(v)).sum::<f32>() / gap as f32)
-                        .collect();
-                    for (n, w) in groups.windows(3).enumerate() {
-                        let level = (w[0] + w[1] + w[2]) / 3.0;
-                        let Some(at) = bin(level) else { continue };
-                        if (w[0] - w[2]).abs() < EDGE * level {
-                            let error = (w[1] - (w[0] + w[2]) / 2.0) * share / level;
-                            bins[(at as usize).min(BINS - 1) * rows + (n + 1) % rows].push(error);
-                        }
+                || (empty(), vec![0.0; cols / gap], vec![0; cols / gap]),
+                |(mut counts, mut groups, mut cells), line| {
+                    average(line, gap, &mut groups);
+                    find_cells(&groups, share, &mut cells);
+                    // The first cell is for the second group
+                    for (n, &cell) in cells[..groups.len().saturating_sub(2)].iter().enumerate() {
+                        counts[(n + 1) % rows * HISTOGRAMS + cell as usize] += 1;
                     }
-                    bins
+                    (counts, groups, cells)
                 },
             )
-            .reduce(
-                || vec![Vec::new(); BINS * rows],
-                |mut a, b| {
-                    a.iter_mut().zip(b).for_each(|(a, b)| a.extend(b));
-                    a
-                },
-            );
+            .map(|(counts, ..)| counts)
+            .reduce(empty, |mut a, b| {
+                a.iter_mut().zip(b).for_each(|(a, b)| *a += b);
+                a
+            });
 
-        let fits = bins
-            .chunks_exact_mut(rows)
-            .enumerate()
-            .filter_map(|(n, bin)| {
-                let mut errors = bin
-                    .iter_mut()
-                    .map(|errors| robust_mean(errors))
+        let fits = (0..BINS)
+            .filter_map(|n| {
+                let mut errors = counts
+                    .as_chunks::<HISTOGRAMS>()
+                    .0
+                    .iter()
+                    .map(|row| robust_mean(&row[n * CELLS..][..CELLS]))
                     .collect::<Option<Vec<f32>>>()?;
                 // What all rows have in common is the picture
                 let mean = errors.iter().sum::<f32>() / rows as f32;
@@ -131,6 +141,7 @@ impl Steps {
     /// The corrected value of every sample of `row`
     fn table(&self, row: usize) -> Vec<u16> {
         (0..LEVELS)
+            .into_par_iter()
             .map(|v| match v as u16 {
                 // A clipped sample has no level to correct
                 u16::MAX => u16::MAX,
@@ -151,21 +162,81 @@ impl Steps {
     }
 }
 
-/// The mean of `values` without outliers, or `None` if it is not sufficiently accurate
-fn robust_mean(values: &mut [f32]) -> Option<f32> {
-    if values.is_empty() {
-        return None;
-    }
-    let middle = values.len() / 2;
-    let median = *values.select_nth_unstable_by(middle, f32::total_cmp).1;
-    let mut spread: Vec<f32> = values.iter().map(|v| (v - median).abs()).collect();
-    let sigma = DEVIATION * *spread.select_nth_unstable_by(middle, f32::total_cmp).1;
+/// The darkest level to measure
+const DARKEST: f32 = (1u32 << FIRST_OCTAVE as u32) as f32;
 
-    let (sum, n) = values
+/// [`bin`] of a level from [`DARKEST`] up, rounded down. It reads the bits of the float, so a loop of it vectorizes
+#[inline(always)]
+fn half_octave(level: f32) -> u32 {
+    const FRACTION: u32 = f32::MANTISSA_DIGITS - 1;
+    const MASK: u32 = (1 << FRACTION) - 1;
+    let bits = level.to_bits();
+    let octave = (bits >> FRACTION).wrapping_sub(DARKEST.to_bits() >> FRACTION);
+    let upper = bits & MASK >= std::f32::consts::SQRT_2.to_bits() & MASK;
+    octave
+        .wrapping_mul(BINS_PER_OCTAVE as u32)
+        .wrapping_add(u32::from(upper))
+}
+
+/// The mean of each `gap` samples of `line`
+fn average(line: &[u16], gap: usize, groups: &mut [f32]) {
+    let scale = 1.0 / gap as f32;
+    for (group, mean) in line.chunks_exact(gap).zip(groups) {
+        *mean = group.iter().map(|&v| u32::from(v)).sum::<u32>() as f32 * scale;
+    }
+}
+
+/// The histogram cell of each group that has two neighbors, in the order of the level bins
+///
+/// A group that we do not measure gets the cell after the last bin
+fn find_cells(groups: &[f32], share: f32, cells: &mut [u32]) {
+    let (Some(middle), Some(after)) = (groups.get(1..), groups.get(2..)) else {
+        return;
+    };
+    for (((&a, &b), &c), cell) in groups.iter().zip(middle).zip(after).zip(cells) {
+        let level = (a + b + c) / 3.0;
+        let error = (b - (a + c) / 2.0) * share / level;
+        let at = (error * CELLS_PER_UNIT + ZERO as f32 + 0.5).clamp(0.0, (CELLS - 1) as f32);
+        let measured = (level >= DARKEST) & ((a - c).abs() < EDGE * level);
+        let found = half_octave(level)
+            .wrapping_mul(CELLS as u32)
+            .wrapping_add(integer(at));
+        *cell = if measured {
+            found
+        } else {
+            HISTOGRAMS as u32 - 1
+        };
+    }
+}
+
+/// The mean of a histogram of errors without outliers, or `None` if it is not sufficiently accurate
+fn robust_mean(counts: &[u32]) -> Option<f32> {
+    let total: usize = counts.iter().map(|&n| n as usize).sum();
+    let mut below = 0;
+    let median = counts.iter().position(|&n| {
+        below += n as usize;
+        below > total / 2
+    })?;
+    let count = |cell: Option<usize>| cell.and_then(|c| counts.get(c)).map_or(0, |&n| n as usize);
+    let mut near = count(Some(median));
+    let mut spread = 0;
+    while near <= total / 2 {
+        spread += 1;
+        near += count(median.checked_sub(spread)) + count(median.checked_add(spread));
+    }
+    let sigma = DEVIATION * spread as f32;
+
+    let reach = (OUTLIER * sigma) as usize;
+    let first = median.saturating_sub(reach);
+    let (sum, n) = counts[first..=(median + reach).min(CELLS - 1)]
         .iter()
-        .filter(|v| (*v - median).abs() <= OUTLIER * sigma)
-        .fold((0.0f64, 0usize), |(sum, n), v| (sum + f64::from(*v), n + 1));
-    (n >= FEWEST && sigma / (n as f32).sqrt() < TOLERANCE).then_some((sum / n as f64) as f32)
+        .zip(first..)
+        .fold((0.0f64, 0usize), |(sum, n), (&count, cell)| {
+            let error = cell as f64 - ZERO as f64;
+            (sum + error * f64::from(count), n + count as usize)
+        });
+    let accuracy = sigma / CELLS_PER_UNIT / (n as f32).sqrt();
+    (n >= FEWEST && accuracy < TOLERANCE).then_some((sum / n as f64) as f32 / CELLS_PER_UNIT)
 }
 
 /// Remove the bands from the color planes of `pass`, in place
@@ -196,8 +267,7 @@ pub fn deband(samples: &mut Samples, pass: &Pass) {
         );
         let tables = Vec::from_fn(rows, |row| steps.table(row));
         plane.par_chunks_exact_mut(pass.cols).for_each(|line| {
-            for (n, group) in line.chunks_mut(gap).enumerate() {
-                let table = &tables[n % rows];
+            for (group, table) in line.chunks_mut(gap).zip(tables.iter().cycle()) {
                 for v in group {
                     *v = table[usize::from(*v)];
                 }
@@ -294,6 +364,14 @@ mod tests {
             ColorInterleaving::LINE_WITHOUT_DISTANCE,
         );
         assert_eq!(out, banded);
+    }
+
+    #[test]
+    fn the_bits_of_a_level_give_its_bin() {
+        for v in DARKEST as u16..=u16::MAX {
+            let level = f32::from(v);
+            assert_eq!(Some(half_octave(level) as f32), bin(level).map(f32::floor));
+        }
     }
 
     #[test]

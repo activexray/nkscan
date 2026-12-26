@@ -41,15 +41,12 @@ impl Samples {
         let len = rows * cols;
         self.colors.resize_with(decoder.colors(), Vec::new);
         for plane in &mut self.colors {
-            plane.clear();
-            plane.resize(len, 0);
+            resize(plane, len);
         }
         match decoder.ir_samples() {
             0 => self.ir = None,
             n => {
-                let ir = self.ir.get_or_insert_with(Vec::new);
-                ir.clear();
-                ir.resize(n, 0);
+                resize(self.ir.get_or_insert_with(Vec::new), n);
             }
         }
     }
@@ -67,6 +64,18 @@ impl Samples {
             }
         }
     }
+}
+
+/// Make `plane` hold `len` zeros
+///
+/// A plane that is too small is released first. To grow it in place would hold
+/// both sizes at the same time, and then keep twice the memory it needs
+fn resize(plane: &mut Vec<u16>, len: usize) {
+    plane.clear();
+    if plane.capacity() < len {
+        *plane = Vec::new();
+    }
+    plane.resize(len, 0);
 }
 
 /// The largest sample `bits` can hold. 0 means 16
@@ -624,6 +633,18 @@ mod tests {
         let mut samples = Samples::default();
         samples.resize_for(&d);
         (d, samples)
+    }
+
+    #[test]
+    fn a_plane_that_grows_keeps_only_what_it_needs() {
+        let mut plane = vec![7; 1000];
+        resize(&mut plane, 1001);
+        assert_eq!(plane, vec![0; 1001]);
+        assert!(plane.capacity() < 1100);
+
+        let held = plane.as_ptr();
+        resize(&mut plane, 900);
+        assert_eq!((plane.len(), plane.as_ptr()), (900, held));
     }
 
     /// The wire puts a whole channel down before the next; the output keeps

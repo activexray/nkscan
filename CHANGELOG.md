@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- A multi-line scan no longer shows bands from the CCD rows. nkscan measures the step between the rows in each color of the image and removes it. A single-line scan (`--superfine`) does not change. To keep the bands, use `--no-deband`, or `deband=False` in Python.
+- Sometimes the default in-scanner debanding doesn't always work 100%. This release adds our own debanding pass by measuring the per-channel row variance across the CCD lines and corrects for it. This is enabled by default, can be disabled with `--no-deband`, and only runs on multi-line scans.
 
 ### Changed
 

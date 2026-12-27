@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0]
+
 ### Added
 
 - `clean_dust` in Python removes dust from a saved scan and its infrared plane, with the same result as `scan_frame(clean=True)`. It also gives a mask of the pixels that it rebuilt. `DustSettings` has every constant of dust removal, and `dust::Settings` is the same in Rust.

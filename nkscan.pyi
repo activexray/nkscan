@@ -9,10 +9,13 @@ import pathlib
 import typing
 __all__ = [
     "Capabilities",
+    "CleanResult",
     "Device",
     "DeviceBusy",
     "DeviceNotFound",
     "Discovery",
+    "DustCalibration",
+    "DustSettings",
     "MediaError",
     "ScanCancelled",
     "ScanResult",
@@ -21,6 +24,7 @@ __all__ = [
     "TransientError",
     "TransportError",
     "UnsupportedError",
+    "clean_dust",
     "init_logging",
     "list_devices",
 ]
@@ -126,6 +130,32 @@ class Capabilities:
         """
 
 @typing.final
+class CleanResult:
+    r"""
+    What `clean_dust` produced
+    """
+    @property
+    def colors(self) -> builtins.dict[builtins.str, numpy.typing.NDArray[numpy.uint16]]:
+        r"""
+        The cleaned planes, keyed the way `ScanResult.colors` is
+        """
+    @property
+    def cleaned(self) -> builtins.int:
+        r"""
+        The number of pixels that dust removal rebuilt
+        """
+    @property
+    def calibration(self) -> DustCalibration:
+        r"""
+        The calibration that it used. Give it to a later call to skip the measurement
+        """
+    @property
+    def mask(self) -> numpy.typing.NDArray[numpy.bool_]:
+        r"""
+        True at each pixel that dust removal rebuilt
+        """
+
+@typing.final
 class Device:
     r"""
     A scanner this library found, and can open
@@ -225,6 +255,199 @@ class Discovery:
         r"""
         This discovery as bytes, for `Session.resume_frames` in a later session
         """
+
+@typing.final
+class DustCalibration:
+    r"""
+    The IR calibration terms measured off a prescan
+    """
+    @property
+    def c(self) -> builtins.float:
+        r"""
+        R->IR leakage slope
+        """
+    @property
+    def ir_ref(self) -> builtins.float:
+        r"""
+        Clear-film IR density with that leakage removed
+        """
+    def __eq__(self, other: builtins.object, /) -> builtins.bool: ...
+    def __new__(cls, c: builtins.float, ir_ref: builtins.float) -> DustCalibration: ...
+    def __repr__(self) -> builtins.str: ...
+
+@typing.final
+class DustSettings:
+    r"""
+    Every constant of the pipeline. [`Settings::new`] gives the ones ICE uses
+    """
+    @property
+    def clear_level(self) -> builtins.float:
+        r"""
+        The raw infrared sample above which film is clear. Calibration reads clear film only
+        """
+    @clear_level.setter
+    def clear_level(self, value: builtins.float) -> None:
+        r"""
+        The raw infrared sample above which film is clear. Calibration reads clear film only
+        """
+    @property
+    def leakage_limit(self) -> builtins.float:
+        r"""
+        The largest red to infrared leakage slope that calibration accepts, either sign
+        """
+    @leakage_limit.setter
+    def leakage_limit(self, value: builtins.float) -> None:
+        r"""
+        The largest red to infrared leakage slope that calibration accepts, either sign
+        """
+    @property
+    def default_leakage(self) -> builtins.float:
+        r"""
+        The red to infrared leakage where calibration measures none
+        """
+    @default_leakage.setter
+    def default_leakage(self, value: builtins.float) -> None:
+        r"""
+        The red to infrared leakage where calibration measures none
+        """
+    @property
+    def bias(self) -> builtins.float:
+        r"""
+        Gate bias, in density. A larger value rebuilds more pixels
+        """
+    @bias.setter
+    def bias(self, value: builtins.float) -> None:
+        r"""
+        Gate bias, in density. A larger value rebuilds more pixels
+        """
+    @property
+    def weight_floor(self) -> builtins.float:
+        r"""
+        The lowest weight of a dusty pixel
+        """
+    @weight_floor.setter
+    def weight_floor(self, value: builtins.float) -> None:
+        r"""
+        The lowest weight of a dusty pixel
+        """
+    @property
+    def margin(self) -> builtins.float:
+        r"""
+        Where the weight starts to fall below clear film, as a fraction of full scale
+        """
+    @margin.setter
+    def margin(self, value: builtins.float) -> None:
+        r"""
+        Where the weight starts to fall below clear film, as a fraction of full scale
+        """
+    @property
+    def ramp(self) -> builtins.float:
+        r"""
+        How far below that the weight gets to zero, in density. Always negative
+        """
+    @ramp.setter
+    def ramp(self, value: builtins.float) -> None:
+        r"""
+        How far below that the weight gets to zero, in density. Always negative
+        """
+    @property
+    def dark_level(self) -> builtins.float:
+        r"""
+        The infrared level that is too dark to rebuild, as a fraction of full scale
+        """
+    @dark_level.setter
+    def dark_level(self, value: builtins.float) -> None:
+        r"""
+        The infrared level that is too dark to rebuild, as a fraction of full scale
+        """
+    @property
+    def gain(self) -> builtins.list[builtins.float]:
+        r"""
+        How much of the lost infrared goes back into red, green and blue
+        """
+    @gain.setter
+    def gain(self, value: typing.Sequence[builtins.float]) -> None:
+        r"""
+        How much of the lost infrared goes back into red, green and blue
+        """
+    @property
+    def detail_gain(self) -> builtins.float:
+        r"""
+        Detail-band gain
+        """
+    @detail_gain.setter
+    def detail_gain(self, value: builtins.float) -> None:
+        r"""
+        Detail-band gain
+        """
+    @property
+    def thresholds(self) -> builtins.list[builtins.list[tuple[builtins.float, builtins.float]]]:
+        r"""
+        Soft-threshold coefficients, `[channel][band] = (high, low)`
+        """
+    @thresholds.setter
+    def thresholds(self, value: typing.Sequence[typing.Sequence[tuple[builtins.float, builtins.float]]]) -> None:
+        r"""
+        Soft-threshold coefficients, `[channel][band] = (high, low)`
+        """
+    @property
+    def dither(self) -> builtins.list[builtins.float]:
+        r"""
+        Dither amplitude of red, green and blue
+        """
+    @dither.setter
+    def dither(self, value: typing.Sequence[builtins.float]) -> None:
+        r"""
+        Dither amplitude of red, green and blue
+        """
+    @property
+    def dither_range(self) -> builtins.list[builtins.float]:
+        r"""
+        The levels between which dither applies, as fractions of full scale
+        """
+    @dither_range.setter
+    def dither_range(self, value: typing.Sequence[builtins.float]) -> None:
+        r"""
+        The levels between which dither applies, as fractions of full scale
+        """
+    @property
+    def lighten_only(self) -> builtins.bool:
+        r"""
+        Keep a rebuilt pixel from coming out darker than it scanned
+        """
+    @lighten_only.setter
+    def lighten_only(self, value: builtins.bool) -> None:
+        r"""
+        Keep a rebuilt pixel from coming out darker than it scanned
+        """
+    @property
+    def widen(self) -> builtins.bool:
+        r"""
+        Weigh a pixel by the darkest of itself and its left and right neighbors
+        """
+    @widen.setter
+    def widen(self, value: builtins.bool) -> None:
+        r"""
+        Weigh a pixel by the darkest of itself and its left and right neighbors
+        """
+    @property
+    def cross_contrast(self) -> builtins.bool:
+        r"""
+        Measure the infrared contrast over a pixel and its four neighbors
+        """
+    @cross_contrast.setter
+    def cross_contrast(self, value: builtins.bool) -> None:
+        r"""
+        Measure the infrared contrast over a pixel and its four neighbors
+        """
+    def __eq__(self, other: builtins.object, /) -> builtins.bool: ...
+    def __new__(cls, model: typing.Optional[builtins.str], dpi: builtins.int, film: typing.Optional[builtins.str] = None, quality: builtins.str = 'normal') -> DustSettings:
+        r"""
+        `model` is `Capabilities.model`. `None`, or a name that is not known, uses the
+        LS-9000 constants. `film` is as for `scan_frame`, and `dpi` is `ScanResult.dpi`.
+        `quality` is "normal" or "fine", the two ICE settings of Nikon Scan
+        """
+    def __repr__(self) -> builtins.str: ...
 
 class MediaError(ScannerError):
     r"""
@@ -479,6 +702,19 @@ class UnsupportedError(ScannerError):
     This unit or adapter cannot do that. Carries `.op` and `.reason`
     """
     ...
+
+def clean_dust(colors: typing.Mapping[builtins.str, numpy.typing.NDArray[numpy.uint16]], ir: numpy.typing.NDArray[numpy.uint16], settings: DustSettings, calibration: typing.Optional[DustCalibration] = None) -> CleanResult:
+    r"""
+    Remove dust and scratches from `colors` with the infrared plane `ir`
+    
+    `colors` has the planes "red", "green" and "blue", and does not change. With the
+    `DustSettings` of the scan, the result has the same bytes as `scan_frame(clean=True)`.
+    For that, give it the full frame as it scanned: a crop, a rotation or another
+    change to the samples changes the result.
+    
+    `calibration` is measured off the frame where it is `None`. Measure it again after
+    a change to `clear_level`, `leakage_limit` or `default_leakage`
+    """
 
 def init_logging(level: typing.Optional[builtins.str] = None, path: typing.Optional[builtins.str | os.PathLike | pathlib.Path] = None) -> None:
     r"""

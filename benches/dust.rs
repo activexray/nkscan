@@ -1,6 +1,6 @@
 use divan::counter::ItemsCount;
 use nkscan::{
-    dust::{self, Options, Prescan},
+    dust::{self, Options, Prescan, Settings},
     protocol::decode::Samples,
     scan::profile::Film,
 };
@@ -23,12 +23,13 @@ fn plane(n: usize) -> Vec<u16> {
 }
 
 /// What the fixtures are: an LS-9000 frame at 4000 DPI
-fn options() -> Options {
-    Options {
+fn settings() -> Settings {
+    let opts = Options {
         model: dust::Model::Ls9000,
         quality: dust::Quality::Normal,
         dpi: 4000,
-    }
+    };
+    Settings::new(&opts, Film::Positive)
 }
 
 /// The biggest image, a 6x9 frame at 4000 DPI
@@ -109,7 +110,7 @@ fn calibrate(bencher: divan::Bencher) {
     bencher
         .counter(ItemsCount::new(PRESCAN_ROWS * PRESCAN_COLS))
         .with_inputs(prescan_image)
-        .bench_values(|prescan| dust::calibrate(&prescan, Film::Positive));
+        .bench_values(|prescan| dust::calibrate(&prescan, &settings()));
 }
 
 fn prescan_image() -> Prescan<'static> {
@@ -183,14 +184,15 @@ fn clean(bencher: divan::Bencher) {
             (r, g, b, ir, prescan)
         })
         .bench_values(|(mut r, mut g, mut b, ir, prescan)| {
-            let cal = dust::calibrate(&prescan, Film::Positive).expect("clear film in the prescan");
+            let cal = dust::calibrate(&prescan, &settings()).expect("clear film in the prescan");
             dust::clean(
                 [&mut r, &mut g, &mut b],
                 &ir,
                 &cal,
                 *rows,
                 *cols,
-                &options(),
+                &settings(),
+                None,
             )
         });
 }
@@ -277,7 +279,7 @@ fn clean_35mm(bencher: divan::Bencher) {
             (r, g, b, ir, prescan)
         })
         .bench_values(|(mut r, mut g, mut b, ir, prescan)| {
-            let cal = dust::calibrate(&prescan, Film::Positive)
+            let cal = dust::calibrate(&prescan, &settings())
                 .expect("clear film in the synthetic prescan");
             dust::clean(
                 [&mut r, &mut g, &mut b],
@@ -285,7 +287,8 @@ fn clean_35mm(bencher: divan::Bencher) {
                 &cal,
                 ROWS_35,
                 COLS_35,
-                &options(),
+                &settings(),
+                None,
             )
         });
 }

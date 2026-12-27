@@ -8,21 +8,6 @@ use crate::{
 };
 use tracing::*;
 
-/// About how many pixels calibration wants to measure over
-const PRESCAN_PIXELS: usize = 2_500_000;
-
-/// Every `step`th pixel of a plane, which is all calibration needs
-fn decimate(plane: &[u16], cols: usize, step: usize) -> Vec<u16> {
-    let rows = plane.len() / cols;
-    let mut out = Vec::with_capacity((rows / step) * (cols / step));
-    for y in (0..rows - rows % step).step_by(step) {
-        for x in (0..cols - cols % step).step_by(step) {
-            out.push(plane[y * cols + x]);
-        }
-    }
-    out
-}
-
 /// Run dust removal over a finished pass of `film`, in place, returning how many pixels it rebuilt
 pub fn clean_frame(
     samples: &mut Samples,
@@ -58,39 +43,13 @@ pub fn clean_frame(
         });
     };
 
-    // Red and infrared only: that is all calibration reads
-    let step = ((pass.rows * pass.cols) / PRESCAN_PIXELS).isqrt().max(1);
-    let small_red = decimate(&samples.colors[r], pass.cols, step);
-    let small_ir = decimate(ir, pass.cols, step);
-    let cal = dust::calibrate(
-        &dust::Prescan {
-            red: &small_red,
-            ir: &small_ir,
-            rows: pass.rows / step,
-            cols: pass.cols / step,
-        },
-        film,
-    )
-    .or_else(|| {
-        // A frame with little clear film can have none left after decimation while the full pass still has plenty
-        warn!("no clear film in the decimated prescan, calibrating off the whole frame");
-        dust::calibrate(
-            &dust::Prescan {
-                red: &samples.colors[r],
-                ir,
-                rows: pass.rows,
-                cols: pass.cols,
-            },
-            film,
-        )
-    })
-    .ok_or_else(|| Error::Unsupported {
-        op: "clean",
-        reason: "no clear film in this frame to calibrate against".into(),
-    })?;
-    debug!(?cal, step, "ICE calibration");
-    // Dust removal needs memory of its own, and does not use these
-    drop((small_red, small_ir));
+    let settings = dust::Settings::new(&opts, film);
+    let cal = dust::calibrate_frame(&samples.colors[r], ir, pass.rows, pass.cols, &settings)
+        .ok_or_else(|| Error::Unsupported {
+            op: "clean",
+            reason: "no clear film in this frame to calibrate against".into(),
+        })?;
+    debug!(?cal, "ICE calibration");
 
     let [pr, pg, pb] = samples
         .colors
@@ -102,6 +61,7 @@ pub fn clean_frame(
         &cal,
         pass.rows,
         pass.cols,
-        &opts,
+        &settings,
+        None,
     ))
 }

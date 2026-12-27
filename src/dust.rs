@@ -7,6 +7,7 @@ use crate::scan::profile::Film;
 use fearless_simd::{Level, Select, Simd, SimdBase, dispatch};
 use rayon::prelude::*;
 use std::sync::{LazyLock, Mutex};
+use tracing::warn;
 
 // -----  constants
 
@@ -179,9 +180,136 @@ pub struct Options {
     pub dpi: u32,
 }
 
+/// Every constant of the pipeline. [`Settings::new`] gives the ones ICE uses
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass,
+    pyo3::pyclass(name = "DustSettings", get_all, set_all, eq, module = "nkscan")
+)]
+pub struct Settings {
+    /// The raw infrared sample above which film is clear. Calibration reads clear film only
+    pub clear_level: f32,
+    /// The largest red to infrared leakage slope that calibration accepts, either sign
+    pub leakage_limit: f32,
+    /// The red to infrared leakage where calibration measures none
+    pub default_leakage: f32,
+    /// Gate bias, in density. A larger value rebuilds more pixels
+    pub bias: f32,
+    /// The lowest weight of a dusty pixel
+    pub weight_floor: f32,
+    /// Where the weight starts to fall below clear film, as a fraction of full scale
+    pub margin: f32,
+    /// How far below that the weight gets to zero, in density. Always negative
+    pub ramp: f32,
+    /// The infrared level that is too dark to rebuild, as a fraction of full scale
+    pub dark_level: f32,
+    /// How much of the lost infrared goes back into red, green and blue
+    pub gain: [f32; 3],
+    /// Detail-band gain
+    pub detail_gain: f32,
+    /// Soft-threshold coefficients, `[channel][band] = (high, low)`
+    pub thresholds: [[(f32, f32); 3]; 3],
+    /// Dither amplitude of red, green and blue
+    pub dither: [f32; 3],
+    /// The levels between which dither applies, as fractions of full scale
+    pub dither_range: [f32; 2],
+    /// Keep a rebuilt pixel from coming out darker than it scanned
+    pub lighten_only: bool,
+    /// Weigh a pixel by the darkest of itself and its left and right neighbors
+    pub widen: bool,
+    /// Measure the infrared contrast over a pixel and its four neighbors
+    pub cross_contrast: bool,
+}
+
+impl Settings {
+    /// The constants ICE uses for `opts` and `film`
+    pub fn new(opts: &Options, film: Film) -> Self {
+        let profile = &PROFILES[opts.model as usize];
+        Self {
+            clear_level: TAU,
+            leakage_limit: SLOPE_LIMIT,
+            default_leakage: match film {
+                Film::Negative | Film::MonochromeNegative => NEGATIVE_LEAKAGE,
+                Film::Positive | Film::Kodachrome => POSITIVE_LEAKAGE,
+            },
+            bias: profile.theta,
+            weight_floor: W_FLOOR,
+            margin: B_ANCHOR,
+            ramp: profile.ramp,
+            dark_level: PHI_ANCHOR,
+            gain: profile.gamma,
+            detail_gain: DETAIL_GAIN[opts.quality as usize],
+            thresholds: profile.a,
+            dither: ALPHA,
+            dither_range: profile.dither,
+            lighten_only: matches!(opts.quality, Quality::Normal),
+            widen: opts.dpi > MIN3_DPI,
+            cross_contrast: opts.dpi > profile.contrast_dpi,
+        }
+    }
+
+    /// Refuse values that the pipeline has no meaning for, with the name of the setting
+    pub fn check(&self) -> Result<(), &'static str> {
+        let fraction = |v: f32| (0.0..=1.0).contains(&v);
+        let positive = |v: f32| v.is_finite() && v >= 0.0;
+        let [lo, hi] = self.dither_range;
+        let rules = [
+            (
+                (0.0..M).contains(&self.clear_level),
+                "clear_level must be from 0 to below 65535",
+            ),
+            (
+                fraction(self.leakage_limit) && self.leakage_limit < 1.0,
+                "leakage_limit must be from 0 to below 1",
+            ),
+            (
+                self.default_leakage.abs() < 1.0,
+                "default_leakage must be between -1 and 1",
+            ),
+            (self.bias.is_finite(), "bias must be finite"),
+            (
+                fraction(self.weight_floor) && self.weight_floor > 0.0,
+                "weight_floor must be above 0 and at most 1",
+            ),
+            (fraction(self.margin), "margin must be from 0 to 1"),
+            (
+                self.ramp.is_finite() && self.ramp < 0.0,
+                "ramp must be below 0",
+            ),
+            (fraction(self.dark_level), "dark_level must be from 0 to 1"),
+            (
+                self.gain.into_iter().all(positive),
+                "gain must be 0 or more",
+            ),
+            (positive(self.detail_gain), "detail_gain must be 0 or more"),
+            (
+                // The dead zone in `rebuild_at` adds its two sides, which is exact only in this order
+                self.thresholds
+                    .iter()
+                    .flatten()
+                    .all(|&(high, low)| high.is_finite() && low > 0.0 && high >= low),
+                "each threshold must be (high, low) with high >= low > 0",
+            ),
+            (
+                self.dither.into_iter().all(positive),
+                "dither must be 0 or more",
+            ),
+            (
+                fraction(lo) && fraction(hi) && lo < hi,
+                "dither_range must be (low, high) from 0 to 1",
+            ),
+        ];
+        rules
+            .into_iter()
+            .find(|(ok, _)| !ok)
+            .map_or(Ok(()), |(_, rule)| Err(rule))
+    }
+}
+
 /// All the parameters needed to complete the pass
 #[derive(Debug, Clone)]
-pub struct Params {
+struct Params {
     /// R->IR leakage slope
     c: f32,
     /// Clear-film IR density with the leakage taken out
@@ -192,10 +320,14 @@ pub struct Params {
     ramp_bias: f32,
     /// `s`, the ramp's reciprocal slope
     ramp_s: f32,
+    /// Weight floor
+    w_floor: f32,
     /// Dust floor
     phi: f32,
     /// Dither band edges, in density
     eta: [f32; 2],
+    /// Dither amplitude per channel
+    alpha: [f32; 3],
     /// IR-reference gain per channel
     gamma: [f32; 3],
     /// Soft-threshold coefficients
@@ -212,9 +344,8 @@ pub struct Params {
 }
 
 impl Params {
-    /// Resolve `opts` against what [`calibrate`] measured off the prescan
-    pub fn new(opts: &Options, cal: &Calibration) -> Self {
-        let profile = &PROFILES[opts.model as usize];
+    /// Resolve `settings` against what [`calibrate`] measured off the prescan
+    fn new(settings: &Settings, cal: &Calibration) -> Self {
         Self {
             c: cal.c,
             ir_ref: cal.ir_ref,
@@ -222,24 +353,26 @@ impl Params {
             // so how far up the IR channel was exposed cancels out. Nikon Scan
             // meters IR to the same 85% this crate does, and its bias is all
             // there is to add
-            theta: profile.theta,
-            ramp_bias: cal.ir_ref + density(anchor(B_ANCHOR)) - M,
-            ramp_s: 1.0 / profile.ramp,
-            phi: density(anchor(PHI_ANCHOR)),
-            eta: profile.dither.map(|f| density(anchor(f))),
-            gamma: profile.gamma,
-            a: profile.a,
-            detail_gain: DETAIL_GAIN[opts.quality as usize],
-            clamp_l3: matches!(opts.quality, Quality::Normal),
-            min3: opts.dpi > MIN3_DPI,
-            cross_beta: opts.dpi > profile.contrast_dpi,
+            theta: settings.bias,
+            ramp_bias: cal.ir_ref + density(anchor(settings.margin)) - M,
+            ramp_s: 1.0 / settings.ramp,
+            w_floor: settings.weight_floor,
+            phi: density(anchor(settings.dark_level)),
+            eta: settings.dither_range.map(|f| density(anchor(f))),
+            alpha: settings.dither,
+            gamma: settings.gain,
+            a: settings.thresholds,
+            detail_gain: settings.detail_gain,
+            clamp_l3: settings.lighten_only,
+            min3: settings.widen,
+            cross_beta: settings.cross_contrast,
         }
     }
 
     /// `w = clamp(1 + (IR_ref + b - g)s, w_floor, 1)`
     #[inline]
     fn weight(&self, gate: f32) -> f32 {
-        (1.0 + (self.ramp_bias - gate) * self.ramp_s).clamp(W_FLOOR, 1.0)
+        (1.0 + (self.ramp_bias - gate) * self.ramp_s).clamp(self.w_floor, 1.0)
     }
 }
 
@@ -338,8 +471,20 @@ pub struct Prescan<'a> {
     pub cols: usize,
 }
 
-// The IR calibration terms measured off a prescan
-#[derive(Debug, Clone)]
+/// The IR calibration terms measured off a prescan
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(
+    feature = "python",
+    pyo3_stub_gen::derive::gen_stub_pyclass,
+    pyo3::pyclass(
+        name = "DustCalibration",
+        frozen,
+        get_all,
+        eq,
+        from_py_object,
+        module = "nkscan"
+    )
+)]
 pub struct Calibration {
     /// R->IR leakage slope
     pub c: f32,
@@ -350,30 +495,36 @@ pub struct Calibration {
 /// Step 2: measure `c` and `IR_ref` from a low-resolution scan of the frame.
 ///
 /// Returns `None` when the prescan holds no clear film to measure against, which would otherwise divide by zero and poison the whole pass.
-/// Where no clear tile measures `c`, it uses the leakage ICE uses for `film`.
-pub fn calibrate(prescan: &Prescan, film: Film) -> Option<Calibration> {
+/// Where no clear tile measures `c`, it uses `settings.default_leakage`.
+pub fn calibrate(prescan: &Prescan, settings: &Settings) -> Option<Calibration> {
     // Log-densities from the table, because a copy of each plane in density is twice its size
     let lut = lut();
     let density = |sample: u16| lut[usize::from(sample)];
 
     // 1. The two reference levels, IR^2-weighted so the mean leans toward the clearest pixels
-    let (num_r, num_ir, den) = (prescan.ir, prescan.red)
-        .into_par_iter()
-        // Find all the "clear" film by thresholding from TAU
-        .filter(|&(&ir, _)| f32::from(ir) > TAU)
-        .fold(
-            || (0.0f64, 0.0f64, 0.0f64),
-            |(num_r, num_ir, den), (&ir, &red)| {
-                let w = f64::from(ir) * f64::from(ir);
-                (
-                    num_r + w * f64::from(density(red)),
-                    num_ir + w * f64::from(density(ir)),
-                    den + w,
-                )
-            },
-        )
-        // Pairwise tree combination, for a numerically stable sum
-        .reduce(|| (0.0, 0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
+    // Partial sums add up in order, so the threads do not change a bit of the result
+    let sums: Vec<(f64, f64, f64)> = prescan
+        .ir
+        .par_chunks(CHUNK)
+        .zip(prescan.red.par_chunks(CHUNK))
+        .map(|(ir, red)| {
+            // Find all the "clear" film by thresholding from the clear level
+            ir.iter()
+                .zip(red)
+                .filter(|&(&ir, _)| f32::from(ir) > settings.clear_level)
+                .fold((0.0, 0.0, 0.0), |(num_r, num_ir, den), (&ir, &red)| {
+                    let w = f64::from(ir) * f64::from(ir);
+                    (
+                        num_r + w * f64::from(density(red)),
+                        num_ir + w * f64::from(density(ir)),
+                        den + w,
+                    )
+                })
+        })
+        .collect();
+    let (num_r, num_ir, den) = sums
+        .iter()
+        .fold((0.0, 0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1, a.2 + b.2));
 
     if den == 0.0 {
         return None;
@@ -386,69 +537,124 @@ pub fn calibrate(prescan: &Prescan, film: Film) -> Option<Calibration> {
     // 2. The dye->IR crosstalk, a weighted least-squares slope over the 4x4 quadrants of every 8x8 tile that is clear film all the way through
     let cols = prescan.cols;
     let col_tiles = prescan.cols / 8;
-    let (num, den): (f64, f64) = (0..(prescan.rows / 8) * col_tiles)
-        .into_par_iter()
-        .flat_map_iter(|tile| {
-            let (row0, col0) = ((tile / col_tiles) * 8, (tile % col_tiles) * 8);
-            let idx = |dy: usize, dx: usize| (row0 + dy) * cols + (col0 + dx);
-            let mut quadrants: [Option<(f32, f32)>; 4] = [None; 4];
+    let slopes = |tile: usize| {
+        let (row0, col0) = ((tile / col_tiles) * 8, (tile % col_tiles) * 8);
+        let idx = |dy: usize, dx: usize| (row0 + dy) * cols + (col0 + dx);
+        let mut quadrants: [Option<(f32, f32)>; 4] = [None; 4];
 
-            // Only process 8x8 tiles that are "clear", so any variation inside one has to be dye rather than dust
-            if (0..8).all(|dy| (0..8).all(|dx| f32::from(prescan.ir[idx(dy, dx)]) > TAU)) {
-                let (mut tile_r, mut tile_ir, mut tile_raw_ir) = (0.0f32, 0.0f32, 0.0f32);
-                for dy in 0..8 {
-                    for dx in 0..8 {
-                        let i = idx(dy, dx);
-                        tile_r += density(prescan.red[i]);
-                        tile_ir += density(prescan.ir[i]);
-                        tile_raw_ir += f32::from(prescan.ir[i]);
-                    }
-                }
-
-                // The four 4x4 quadrants (subtiles) of the 8x8 tile
-                let corners = [(0, 0), (0, 4), (4, 0), (4, 4)];
-                for (slot, (dy0, dx0)) in quadrants.iter_mut().zip(corners) {
-                    let (mut q_r, mut q_ir) = (0.0f32, 0.0f32);
-                    for dy in 0..4 {
-                        for dx in 0..4 {
-                            let i = idx(dy0 + dy, dx0 + dx);
-                            q_r += density(prescan.red[i]);
-                            q_ir += density(prescan.ir[i]);
-                        }
-                    }
-                    let delta_r = q_r / 16.0 - tile_r / 64.0;
-                    let delta_ir = q_ir / 16.0 - tile_ir / 64.0;
-                    let slope = delta_ir / delta_r;
-                    // Throw out the obvious outliers
-                    if slope.is_finite() && slope.abs() <= SLOPE_LIMIT {
-                        *slot = Some((slope, delta_r * delta_r * tile_raw_ir * tile_raw_ir));
-                    }
+        // Only process 8x8 tiles that are "clear", so any variation inside one has to be dye rather than dust
+        if (0..8)
+            .all(|dy| (0..8).all(|dx| f32::from(prescan.ir[idx(dy, dx)]) > settings.clear_level))
+        {
+            let (mut tile_r, mut tile_ir, mut tile_raw_ir) = (0.0f32, 0.0f32, 0.0f32);
+            for dy in 0..8 {
+                for dx in 0..8 {
+                    let i = idx(dy, dx);
+                    tile_r += density(prescan.red[i]);
+                    tile_ir += density(prescan.ir[i]);
+                    tile_raw_ir += f32::from(prescan.ir[i]);
                 }
             }
-            quadrants.into_iter().flatten()
-        })
-        // 3. Weighted average of the surviving quadrant slopes, as a fold
-        .fold(
-            || (0.0f64, 0.0f64),
-            |(num, den), (slope, weight)| {
-                (
-                    num + f64::from(slope) * f64::from(weight),
-                    den + f64::from(weight),
-                )
-            },
-        )
-        .reduce(|| (0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
 
-    // ICE uses its film's leakage where the calibration measures none
-    let c = match (den > 0.0, film) {
-        (true, _) => (num / den) as f32,
-        (false, Film::Negative | Film::MonochromeNegative) => NEGATIVE_LEAKAGE,
-        (false, Film::Positive | Film::Kodachrome) => POSITIVE_LEAKAGE,
+            // The four 4x4 quadrants (subtiles) of the 8x8 tile
+            let corners = [(0, 0), (0, 4), (4, 0), (4, 4)];
+            for (slot, (dy0, dx0)) in quadrants.iter_mut().zip(corners) {
+                let (mut q_r, mut q_ir) = (0.0f32, 0.0f32);
+                for dy in 0..4 {
+                    for dx in 0..4 {
+                        let i = idx(dy0 + dy, dx0 + dx);
+                        q_r += density(prescan.red[i]);
+                        q_ir += density(prescan.ir[i]);
+                    }
+                }
+                let delta_r = q_r / 16.0 - tile_r / 64.0;
+                let delta_ir = q_ir / 16.0 - tile_ir / 64.0;
+                let slope = delta_ir / delta_r;
+                // Throw out the obvious outliers
+                if slope.is_finite() && slope.abs() <= settings.leakage_limit {
+                    *slot = Some((slope, delta_r * delta_r * tile_raw_ir * tile_raw_ir));
+                }
+            }
+        }
+        quadrants.into_iter().flatten()
+    };
+    // 3. Weighted average of the surviving quadrant slopes, one partial sum to a row of tiles
+    let sums: Vec<(f64, f64)> = (0..prescan.rows / 8)
+        .into_par_iter()
+        .map(|row| {
+            (row * col_tiles..(row + 1) * col_tiles)
+                .flat_map(slopes)
+                .fold((0.0, 0.0), |(num, den), (slope, weight)| {
+                    (
+                        num + f64::from(slope) * f64::from(weight),
+                        den + f64::from(weight),
+                    )
+                })
+        })
+        .collect();
+    let (num, den) = sums.iter().fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+
+    let c = match den > 0.0 {
+        true => (num / den) as f32,
+        false => settings.default_leakage,
     };
 
     Some(Calibration {
         c,
         ir_ref: (ir_raw - c * r_ref) / (1.0 - c),
+    })
+}
+
+/// About how many pixels calibration wants to measure over
+const PRESCAN_PIXELS: usize = 2_500_000;
+
+/// Every `step`th pixel of a plane, which is all calibration needs
+fn decimate(plane: &[u16], cols: usize, step: usize) -> Vec<u16> {
+    let rows = plane.len() / cols;
+    let mut out = Vec::with_capacity((rows / step) * (cols / step));
+    for y in (0..rows - rows % step).step_by(step) {
+        for x in (0..cols - cols % step).step_by(step) {
+            out.push(plane[y * cols + x]);
+        }
+    }
+    out
+}
+
+/// [`calibrate`] off a full frame, on a decimated copy of it
+///
+/// `None` where the frame has no clear film at all
+pub fn calibrate_frame(
+    red: &[u16],
+    ir: &[u16],
+    rows: usize,
+    cols: usize,
+    settings: &Settings,
+) -> Option<Calibration> {
+    if rows == 0 || cols == 0 {
+        return None;
+    }
+    let step = ((rows * cols) / PRESCAN_PIXELS).isqrt().max(1);
+    let decimated = calibrate(
+        &Prescan {
+            red: &decimate(red, cols, step),
+            ir: &decimate(ir, cols, step),
+            rows: rows / step,
+            cols: cols / step,
+        },
+        settings,
+    );
+    decimated.or_else(|| {
+        // A frame with little clear film can have none left after decimation while the full pass still has plenty
+        warn!("no clear film in the decimated prescan, calibrating off the whole frame");
+        calibrate(
+            &Prescan {
+                red,
+                ir,
+                rows,
+                cols,
+            },
+            settings,
+        )
     })
 }
 
@@ -900,11 +1106,11 @@ fn uniform(pixel: usize, channel: usize) -> f32 {
 }
 
 #[inline(always)]
-/// The dither of `x` in `channel`, from `u`, its [`uniform`]
-fn dither(x: f32, u: f32, channel: usize, eta: [f32; 2]) -> f32 {
+/// The dither of `x` at amplitude `alpha`, from `u`, its [`uniform`]
+fn dither(x: f32, u: f32, alpha: f32, eta: [f32; 2]) -> f32 {
     let [lo, hi] = eta;
     let envelope = 4.0 / (hi - lo).powi(2) * (x - lo) * (hi - x);
-    let d = envelope * (u - 0.5) * ALPHA[channel] * x;
+    let d = envelope * (u - 0.5) * alpha * x;
     // Selected rather than branched, so the masked pixels of a row run in vector lanes
     let inside = (x > lo) & (x < hi) & (x + d > lo) & (x + d < hi);
     if inside { d } else { 0.0 }
@@ -973,7 +1179,7 @@ fn rebuild_at<S: Simd, const CROSS: bool>(
             let below = hi[level].simd_lt(zero);
             let (a_lo, a_hi) = (below.select(a_hi, a_lo), below.select(a_lo, a_hi));
             let (lo_t, hi_t) = (a_lo * lo[level], a_hi * hi[level]);
-            // Every profile has `a_hi >= a_lo`, so `lo_t <= hi_t` and one term at most is not zero
+            // `Settings::check` keeps `a_hi >= a_lo`, so `lo_t <= hi_t` and one term at most is not zero
             let r = (detail - lo_t).min_precise(zero) + (detail - hi_t).max_precise(zero);
             let confidence = match level {
                 1 => (splat(2.0) * c[1]).min_precise(splat(1.0)),
@@ -1123,6 +1329,7 @@ impl Lanes {
         let [r, g, b] = &mut self.rgb;
         finish_lanes::<CLAMP>(
             p.eta,
+            p.alpha,
             &self.i,
             [&self.a[0], &self.a[1], &self.a[2]],
             [&self.scanned[0], &self.scanned[1], &self.scanned[2]],
@@ -1139,6 +1346,7 @@ impl Lanes {
 #[inline(always)]
 fn finish_lanes<const CLAMP: bool>(
     eta: [f32; 2],
+    alpha: [f32; 3],
     i: &[u32],
     a: [&[f32]; 3],
     scanned: [&[f32]; 3],
@@ -1187,7 +1395,7 @@ fn finish_lanes<const CLAMP: bool>(
         for j in 0..CHUNK_LANES {
             let mut acc = [a[0][j], a[1][j], a[2][j]];
             for (ch, acc) in acc.iter_mut().enumerate() {
-                *acc += dither(*acc, u[ch][j], ch, eta);
+                *acc += dither(*acc, u[ch][j], alpha[ch], eta);
             }
             keep[j] = !CLAMP | ((acc[0] > 0.0) & (acc[1] > 0.0) & (acc[2] > 0.0));
             let mut out = [0; 3];
@@ -1377,7 +1585,22 @@ fn write_back(
         });
 }
 
+/// Set `mask` at what the bands from `first` rebuilt, `tiles` to a band
+fn mark(mask: &mut [bool], rebuilt: &[Rebuilt], first: usize, tiles: usize, cols: usize) {
+    let band = BAND * cols;
+    mask[first * band..]
+        .par_chunks_mut(band)
+        .zip(rebuilt.par_chunks(tiles))
+        .for_each(|(mask, rebuilt)| {
+            for &at in rebuilt.iter().flat_map(|r| &r.at) {
+                mask[at as usize] = true;
+            }
+        });
+}
+
 /// Remove dust from a frame like magic, returning how many pixels it rebuilt
+///
+/// `mask` gets `true` at each pixel it rebuilt, and no other write. `settings` must pass [`Settings::check`]
 ///
 /// [`calibrate`] measures `cal`, separately so a caller can retry a failed
 /// measurement at a different scale, or hold one across a strip the way
@@ -1388,7 +1611,8 @@ pub fn clean(
     cal: &Calibration,
     rows: usize,
     cols: usize,
-    opts: &Options,
+    settings: &Settings,
+    mut mask: Option<&mut [bool]>,
 ) -> usize {
     debug_assert!(
         color.iter().all(|c| c.len() == ir.len()),
@@ -1398,7 +1622,7 @@ pub fn clean(
     if rows == 0 || cols == 0 {
         return 0;
     }
-    let p = Params::new(opts, cal);
+    let p = Params::new(settings, cal);
     let level = Level::new();
 
     // Each tile rebuilds `step` columns and reads `SPAN`, a whole number of vectors with `COL_HALO` or more either side
@@ -1440,6 +1664,9 @@ pub fn clean(
                 scratch.lock().expect("no tile panicked").push(s);
             });
         count += rebuilt.iter().map(|r| r.at.len()).sum::<usize>();
+        if let Some(mask) = mask.as_deref_mut() {
+            mark(mask, rebuilt, first, tiles, cols);
+        }
 
         if first > 0 {
             write_back(&mut color, &held, first - 1, tiles, cols);
@@ -1456,17 +1683,32 @@ pub fn clean(
 mod tests {
     use super::*;
 
-    /// Without a clear 8x8 tile to measure it, the leakage is the one ICE keeps for the film
+    /// The settings ICE uses on a 4000 dpi scan
+    fn settings(model: Model, quality: Quality, film: Film) -> Settings {
+        let dpi = 4000;
+        Settings::new(
+            &Options {
+                model,
+                quality,
+                dpi,
+            },
+            film,
+        )
+    }
+
     #[test]
-    fn every_profile_scales_the_far_edge_more() {
-        // The dead zone in `rebuild_at` adds its two sides, which is exact only if `a_hi >= a_lo`
-        for profile in &PROFILES {
-            for &(a_hi, a_lo) in profile.a.iter().flatten() {
-                assert!(a_hi >= a_lo && a_lo > 0.0, "{a_hi} {a_lo}");
+    fn every_profile_passes_the_check_and_a_swapped_threshold_does_not() {
+        for model in [Model::Ls9000, Model::Ls5000, Model::Ls50] {
+            for quality in [Quality::Normal, Quality::Fine] {
+                let mut s = settings(model, quality, Film::Positive);
+                assert_eq!(s.check(), Ok(()));
+                s.thresholds[1][2] = (1.0, 1.1);
+                assert!(s.check().is_err());
             }
         }
     }
 
+    /// Without a clear 8x8 tile to measure it, the leakage is the one ICE keeps for the film
     #[test]
     fn an_unmeasured_leakage_is_the_film_default() {
         let (rows, cols) = (16, 16);
@@ -1494,7 +1736,8 @@ mod tests {
             (Film::Negative, 0.17),
             (Film::MonochromeNegative, 0.17),
         ] {
-            let cal = calibrate(&prescan, film).expect("clear film");
+            let cal = calibrate(&prescan, &settings(Model::Ls9000, Quality::Normal, film))
+                .expect("clear film");
             assert_eq!(cal.c, c, "{film:?}");
         }
     }
@@ -1532,6 +1775,7 @@ mod tests {
             }
         }
         let dirty = planes[0].clone();
+        let settings = settings(Model::Ls5000, Quality::Normal, Film::Positive);
 
         let cal = calibrate(
             &Prescan {
@@ -1540,16 +1784,19 @@ mod tests {
                 rows: ROWS,
                 cols,
             },
-            Film::Positive,
+            &settings,
         )
         .expect("clear film");
-        let opts = Options {
-            model: Model::Ls5000,
-            quality: Quality::Normal,
-            dpi: 4000,
-        };
+        let before = planes.clone();
+        let mut mask = vec![false; ROWS * cols];
         let [r, g, b] = &mut planes;
-        clean([r, g, b], &ir, &cal, ROWS, cols, &opts);
+        let count = clean([r, g, b], &ir, &cal, ROWS, cols, &settings, Some(&mut mask));
+        assert_eq!(mask.iter().filter(|&&m| m).count(), count);
+        for (after, before) in planes.iter().zip(&before) {
+            for ((after, before), masked) in after.iter().zip(before).zip(&mask) {
+                assert!(after == before || *masked, "a change outside the mask");
+            }
+        }
 
         (0..depths.len())
             .map(|n| {

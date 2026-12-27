@@ -7,6 +7,7 @@
 
 use crate::{
     device::{self, Device as RustDevice},
+    dust,
     error::Error,
     protocol::{
         caps::{
@@ -16,6 +17,7 @@ use crate::{
         },
         data::{Op, Rect},
         decode::Samples,
+        model::Model,
         window::Channel,
     },
     scan::{
@@ -32,7 +34,7 @@ use crate::{
     session::{Session as RustSession, block_on},
     transport::Transport,
 };
-use numpy::{IntoPyArray, PyArray2, PyArrayMethods};
+use numpy::{IntoPyArray, PyArray2, PyArrayMethods, PyReadonlyArray2, PyUntypedArrayMethods};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
@@ -466,7 +468,12 @@ fn channel_name(id: u8) -> String {
 }
 
 /// One plane, zero-copy, as a 2D numpy array
-fn plane_to_numpy(py: Python<'_>, plane: Vec<u16>, rows: usize, cols: usize) -> Py<PyArray2<u16>> {
+fn plane_to_numpy<T: numpy::Element>(
+    py: Python<'_>,
+    plane: Vec<T>,
+    rows: usize,
+    cols: usize,
+) -> Py<PyArray2<T>> {
     plane
         .into_pyarray(py)
         .reshape([rows, cols])
@@ -1039,6 +1046,171 @@ fn channel_from_name(name: &str) -> Channel {
     }
 }
 
+// ----- dust removal -----
+
+/// Every constant of dust removal. A new one has the values that `scan_frame(clean=True)` uses
+#[gen_stub_pymethods]
+#[pymethods]
+impl dust::Settings {
+    /// `model` is `Capabilities.model`. `None`, or a name that is not known, uses the
+    /// LS-9000 constants. `film` is as for `scan_frame`, and `dpi` is `ScanResult.dpi`.
+    /// `quality` is "normal" or "fine", the two ICE settings of Nikon Scan
+    #[new]
+    #[pyo3(signature = (model, dpi, film=None, quality="normal"))]
+    fn py_new(model: Option<&str>, dpi: u32, film: Option<&str>, quality: &str) -> PyResult<Self> {
+        let quality = match quality {
+            "normal" => dust::Quality::Normal,
+            "fine" => dust::Quality::Fine,
+            other => {
+                return Err(PyValueError::new_err(format!(
+                    "quality is 'normal' or 'fine', not '{other}'"
+                )));
+            }
+        };
+        let model = model.and_then(Model::from_product);
+        let opts = dust::Options {
+            model: model.map(dust::Model::from).unwrap_or_default(),
+            quality,
+            dpi,
+        };
+        let film = film.map(film_from_name).transpose()?.unwrap_or_default();
+        Ok(Self::new(&opts, film))
+    }
+
+    fn __repr__(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl dust::Calibration {
+    #[new]
+    fn py_new(c: f32, ir_ref: f32) -> Self {
+        Self { c, ir_ref }
+    }
+
+    fn __repr__(&self) -> String {
+        format!("{self:?}")
+    }
+}
+
+/// What `clean_dust` produced
+#[gen_stub_pyclass]
+#[pyclass(name = "CleanResult", frozen, module = "nkscan")]
+pub struct PyCleanResult {
+    /// The cleaned planes, keyed the way `ScanResult.colors` is
+    #[pyo3(get)]
+    colors: HashMap<String, Py<PyArray2<u16>>>,
+    mask: Py<PyArray2<bool>>,
+    /// The number of pixels that dust removal rebuilt
+    #[pyo3(get)]
+    cleaned: usize,
+    /// The calibration that it used. Give it to a later call to skip the measurement
+    #[pyo3(get)]
+    calibration: dust::Calibration,
+}
+
+#[gen_stub_pymethods]
+#[pymethods]
+impl PyCleanResult {
+    /// True at each pixel that dust removal rebuilt
+    // The stub generator has no type for a bool array
+    #[getter]
+    #[gen_stub(override_return_type(type_repr = "numpy.typing.NDArray[numpy.bool_]", imports = ("numpy", "numpy.typing")))]
+    fn mask(&self, py: Python<'_>) -> Py<PyArray2<bool>> {
+        self.mask.clone_ref(py)
+    }
+}
+
+/// The samples of a plane in row order, borrowed where they already are
+fn samples_of<'a>(plane: &'a PyReadonlyArray2<'_, u16>) -> Cow<'a, [u16]> {
+    match plane.is_c_contiguous() {
+        true => Cow::Borrowed(plane.as_slice().expect("contiguous")),
+        false => Cow::Owned(plane.as_array().iter().copied().collect()),
+    }
+}
+
+/// Remove dust and scratches from `colors` with the infrared plane `ir`
+///
+/// `colors` has the planes "red", "green" and "blue", and does not change. With the
+/// `DustSettings` of the scan, the result has the same bytes as `scan_frame(clean=True)`.
+/// For that, give it the full frame as it scanned: a crop, a rotation or another
+/// change to the samples changes the result.
+///
+/// `calibration` is measured off the frame where it is `None`. Measure it again after
+/// a change to `clear_level`, `leakage_limit` or `default_leakage`
+#[gen_stub_pyfunction]
+#[pyfunction]
+#[pyo3(signature = (colors, ir, settings, calibration=None))]
+fn clean_dust(
+    py: Python<'_>,
+    colors: HashMap<String, PyReadonlyArray2<'_, u16>>,
+    ir: PyReadonlyArray2<'_, u16>,
+    settings: &dust::Settings,
+    calibration: Option<dust::Calibration>,
+) -> PyResult<PyCleanResult> {
+    settings.check().map_err(PyValueError::new_err)?;
+    if calibration.is_some_and(|cal| cal.c.abs() >= 1.0 || !(cal.c + cal.ir_ref).is_finite()) {
+        return Err(PyValueError::new_err(
+            "calibration needs a finite ir_ref and c between -1 and 1",
+        ));
+    }
+    let (rows, cols) = (ir.shape()[0], ir.shape()[1]);
+    // Pixel indices are 32-bit
+    if rows * cols > u32::MAX as usize {
+        return Err(PyValueError::new_err("the frame has too many pixels"));
+    }
+    let plane = |name: &str| {
+        let plane = colors
+            .get(name)
+            .ok_or_else(|| PyValueError::new_err(format!("colors has no '{name}' plane")))?;
+        match plane.shape() == ir.shape() {
+            true => Ok(samples_of(plane)),
+            false => Err(PyValueError::new_err(format!(
+                "the {name} plane is {:?} and the infrared plane is {:?}",
+                plane.shape(),
+                ir.shape()
+            ))),
+        }
+    };
+    let (red, green, blue) = (plane("red")?, plane("green")?, plane("blue")?);
+    let ir = samples_of(&ir);
+    let settings = settings.clone();
+
+    let (planes, mask, cleaned, calibration) = py.detach(|| {
+        let calibration = calibration
+            .or_else(|| dust::calibrate_frame(&red, &ir, rows, cols, &settings))
+            .ok_or_else(|| Error::Unsupported {
+                op: "clean",
+                reason: "no clear film in this frame to calibrate against".into(),
+            })?;
+        let mut mask = vec![false; ir.len()];
+        let (mut r, mut g, mut b) = (red.into_owned(), green.into_owned(), blue.into_owned());
+        let cleaned = dust::clean(
+            [&mut r, &mut g, &mut b],
+            &ir,
+            &calibration,
+            rows,
+            cols,
+            &settings,
+            Some(&mut mask),
+        );
+        Ok::<_, Error>(([r, g, b], mask, cleaned, calibration))
+    })?;
+
+    Ok(PyCleanResult {
+        colors: ["red", "green", "blue"]
+            .into_iter()
+            .zip(planes)
+            .map(|(name, plane)| (name.to_owned(), plane_to_numpy(py, plane, rows, cols)))
+            .collect(),
+        mask: plane_to_numpy(py, mask, rows, cols),
+        cleaned,
+        calibration,
+    })
+}
+
 // ----- the module -----
 
 #[pymodule]
@@ -1049,6 +1221,10 @@ fn nkscan_module(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySession>()?;
     m.add_class::<PyScanResult>()?;
     m.add_class::<PyDiscovery>()?;
+    m.add_class::<dust::Settings>()?;
+    m.add_class::<dust::Calibration>()?;
+    m.add_class::<PyCleanResult>()?;
+    m.add_function(wrap_pyfunction!(clean_dust, m)?)?;
     m.add_function(wrap_pyfunction!(list_devices, m)?)?;
     m.add_function(wrap_pyfunction!(init_logging, m)?)?;
 

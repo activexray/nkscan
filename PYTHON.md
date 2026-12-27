@@ -142,6 +142,27 @@ The shading correction drifts while the unit is on, and the drift shows as bands
 
 `Discovery.thumbnail_complete` and `Discovery.thumbnail_blocks` give the same data for the thumbnail pass. `Discovery.contrast` gives the quality of the fallback frame fit, and is `None` where Nikon Scan's search found the frames. Compare it only between strips on the same unit.
 
+## Dust removal
+
+`scan_frame(clean=True)` gives only the cleaned planes. To keep the scan as it is and clean it later, scan with `infrared=True`, then use `clean_dust`:
+
+```python
+result = session.scan_frame(frame, film=film, infrared=True)
+settings = nkscan.DustSettings(session.capabilities.model, result.dpi, film=film)
+cleaned = nkscan.clean_dust(result.colors, result.ir, settings)
+cleaned.colors["red"]  # the same bytes as scan_frame(clean=True)
+cleaned.mask           # True at each pixel that it rebuilt
+```
+
+Save the model, the film and the dpi with the scan, because `DustSettings` needs them. Give `clean_dust` the full frame as it scanned, before a crop, a rotation or a color change.
+
+Every constant is an attribute of `DustSettings`, and you can change it. `bias` sets how much is rebuilt, and `detail_gain` and `dither` set how the rebuilt pixels look. `clean_dust` raises `ValueError` for a value that it cannot use. Give `cleaned.calibration` to the next call to skip the measurement:
+
+```python
+settings.bias = 100.0
+cleaned = nkscan.clean_dust(result.colors, result.ir, settings, cleaned.calibration)
+```
+
 ## Color profiles
 
 `session.nikon_profile(film)` returns the bytes of Nikon's ICC profile for this unit and film. It returns `None` if Nikon Scan has no profile for them:

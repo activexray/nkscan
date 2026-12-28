@@ -205,10 +205,9 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
             warn!("this unit frames without a thumbnail pass, so --thumbnail saves nothing");
         }
 
-        // Where this strip starts writing, so a second strip through the same
-        // basename carries on rather than overwriting the first. Taken before
+        // Where this strip starts writing, on a number no file has. Taken before
         // discovery because the thumbnail is numbered with it
-        let first = io::next_free(&basename);
+        let mut file_number = io::next_free(&basename, 1);
 
         // Only two of the four mechanisms take a pass to find the frames; the
         // others read them off a page and would leave a bar claiming a pass was
@@ -249,7 +248,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
         };
 
         if save_thumbnail && let Some(pass) = &discovery.thumbnail {
-            let path = io::write_thumbnail(&basename, first, &samples, pass)?;
+            let path = io::write_thumbnail(&basename, file_number, &samples, pass)?;
             info!("wrote {}", path.display());
         }
 
@@ -262,20 +261,26 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
             ..Metering::new(film)
         };
 
-        // Select all or the requested subset of the frames to scan
-        let selected_frames = if frames.is_empty() {
-            discovery.frames
+        // Select all or the requested subset of the frames to scan, each with
+        // its position on the film
+        let selected_frames: Vec<_> = if frames.is_empty() {
+            (1..).zip(discovery.frames).collect()
         } else {
             frames
                 .iter()
                 .map(|&idx| {
-                    discovery.frames.get(idx - 1).copied().ok_or(anyhow!(
-                        "Requested frame {} not available. Frames detected: {}",
-                        idx,
-                        discovery.frames.len()
-                    ))
+                    let frame = idx
+                        .checked_sub(1)
+                        .and_then(|i| discovery.frames.get(i))
+                        .copied()
+                        .ok_or(anyhow!(
+                            "Requested frame {} not available. Frames detected: {}",
+                            idx,
+                            discovery.frames.len()
+                        ))?;
+                    Ok((idx, frame))
                 })
-                .collect::<anyhow::Result<Vec<_>>>()?
+                .collect::<anyhow::Result<_>>()?
         };
 
         if selected_frames.is_empty() {
@@ -283,7 +288,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
         }
 
         // Scan each frame
-        for (n, frame) in selected_frames.into_iter().enumerate() {
+        for (number, frame) in selected_frames {
             // Nothing is moving between frames either - the stage only
             // starts heading for the next one once this loop continues
             if cancel::requested() {
@@ -326,7 +331,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
                             if let Some(bar) = meter_bar.take() {
                                 crate::progress::done(bar);
                             }
-                            report(&mut scan_bar, || format!("frame {}", n + 1), p);
+                            report(&mut scan_bar, || format!("frame {number}"), p);
                         }
                     }
                     if cancel::requested() {
@@ -344,7 +349,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
                 crate::progress::done(bar);
             }
 
-            info!(frame = n + 1, exposures = ?scanned.exposures, "metered");
+            info!(frame = number, exposures = ?scanned.exposures, "metered");
             if lock_ae {
                 locked.get_or_insert_with(|| scanned.exposures.clone());
             }
@@ -353,29 +358,30 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
             // Writing what arrived is right for a short pass and wrong for an
             // empty one, which would be a black frame
             if pass.blocks == 0 {
-                bail!("the unit gave nothing for frame {}", n + 1);
+                bail!("the unit gave nothing for frame {number}");
             }
             if !pass.complete {
                 warn!(
-                    frame = n + 1,
+                    frame = number,
                     "The unit gave less than the pass promised, writing what arrived"
                 );
             }
             if let Some(removed) = scanned.cleaned {
-                info!(frame = n + 1, "cleaned {removed} pixels");
+                info!(frame = number, "cleaned {removed} pixels");
             }
 
             let written = io::write_frame(
                 &basename,
-                first + n,
+                file_number,
                 &samples,
                 &pass,
                 icc,
                 film == Film::MonochromeNegative,
                 ir,
             )?;
+            file_number = io::next_free(&basename, file_number + 1);
             info!(
-                frame = n + 1,
+                frame = number,
                 "{} x {} at {} dpi, wrote {}",
                 pass.cols,
                 pass.rows,

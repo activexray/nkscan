@@ -44,14 +44,14 @@ pub fn thumbnail_path(basename: &Path, n: usize) -> PathBuf {
     PathBuf::from(format!("{}_{n}_thumbnail.tiff", basename.display()))
 }
 
-/// The first frame number whose files are all free
+/// The first frame number at or after `from` whose files are all free
 ///
-/// A batch appends rather than overwrites, so a second strip through the same
-/// basename carries on where the first stopped. The thumbnail counts: a strip
-/// with no frames on it still takes a number, and taking it again would
-/// overwrite the thumbnail that says why it had none
-pub fn next_free(basename: &Path) -> usize {
-    (1..)
+/// A deleted frame leaves a gap, and the scan that replaces it fills that gap.
+/// Asked again for each frame, so a strip longer than the gap skips the files
+/// after it. The infrared file counts, so a pair always shares one number. The
+/// thumbnail counts too: a strip with no frames on it still takes a number
+pub fn next_free(basename: &Path, from: usize) -> usize {
+    (from..)
         .find(|&n| {
             let (color, ir) = paths(basename, n);
             !color.exists() && !ir.exists() && !thumbnail_path(basename, n).exists()
@@ -227,8 +227,9 @@ fn write_planes<C>(
 where
     C: ColorType<Inner = u16>,
 {
-    let file =
-        BufWriter::new(File::create(path).with_context(|| format!("creating {}", path.display()))?);
+    let file = BufWriter::new(
+        File::create_new(path).with_context(|| format!("creating {}", path.display()))?,
+    );
     let mut tiff = TiffEncoder::new(file)?;
     // Only what arrived. The tail of a short pass is padding, not film
     let (cols, stride) = (filled_columns(planes, pass.rows, pass.cols), pass.cols);
@@ -284,6 +285,19 @@ mod tests {
     use nkscan::protocol::image::Layout;
     use tiff::decoder::{Decoder, DecodingResult};
 
+    #[test]
+    fn numbering_fills_gaps_and_skips_files() {
+        let dir = std::env::temp_dir().join(format!("nkscan-numbers-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a directory to write into");
+        let basename = dir.join("roll");
+        for name in ["roll_1.tiff", "roll_3_IR.tiff", "roll_4_thumbnail.tiff"] {
+            File::create(dir.join(name)).expect("a file");
+        }
+        assert_eq!(next_free(&basename, 1), 2);
+        assert_eq!(next_free(&basename, 3), 5);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     /// The unit pads a pass that runs out of film rather than truncating it,
     /// so the pass reports complete and its tail is zeros. Writing that out
     /// would put a black band on the end of every file
@@ -315,6 +329,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nkscan-io-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("a directory to write into");
         let path = write_thumbnail(&dir.join("t"), 0, &samples, &pass).expect("a thumbnail");
+
+        // A file that exists is never replaced
+        assert!(write_thumbnail(&dir.join("t"), 0, &samples, &pass).is_err());
 
         let mut decoder = Decoder::new(std::io::BufReader::new(
             File::open(&path).expect("the file it just wrote"),

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A scan never overwrites a file. If there is a gap in the file numbers, the scan fills the gap and then skips the numbers in use. Before, it overwrote the files after the gap.
+- Progress and log messages show the frame's position on the film when you use `--frames`.
+- `--frames 0` gives an error and does not panic.
+
 ## [0.24.0]
 
 ### Added

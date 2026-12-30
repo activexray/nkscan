@@ -78,6 +78,14 @@ pub struct Progress {
     pub total: u64,
     /// Blocks the decoder has unscrambled
     pub blocks: usize,
+    /// Feed columns the decoder has written into the samples so far
+    ///
+    /// The samples are filled left to right, so this is how much of the image
+    /// is real and how much is still as the buffer was allocated
+    pub columns: usize,
+    /// Image rows and columns of the pass being read: the sensor and the feed
+    pub rows: usize,
+    pub cols: usize,
 }
 
 /// Build a decoder for a scan pass, applying CCD correction only for multi-line

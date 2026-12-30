@@ -764,6 +764,18 @@ impl PySession {
     ///
     /// `deband` removes the bands that the CCD rows can leave in a multi-line
     /// scan. It does not change a single-line scan
+    ///
+    /// `live` is called while the scan pass fills, instead of being handed only
+    /// the finished frame: `live(columns, cols, bands)` where `columns` is how
+    /// many of the pass's `cols` feed columns are whole and `bands` is a dict of
+    /// the color planes that arrived since the last call, shaped `(rows, new
+    /// columns)` and keyed the way `ScanResult.colors` is. The rows are those of
+    /// the pass, so a band is `(rows, columns - previous columns)` and the whole
+    /// frame will be `(rows, cols)` when the pass ends. It runs on the
+    /// decoding thread like `progress`, so keep it quick, and returning `False`
+    /// cancels the pass as `progress` does. The metering passes do not call it
+    /// and the infrared plane is not carried: a band is raw, un-debanded,
+    /// un-cleaned samples
     #[pyo3(signature = (
         frame,
         dpi=None,
@@ -780,6 +792,7 @@ impl PySession {
         progress=None,
         meter_area=None,
         deband=true,
+        live=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn scan_frame(
@@ -801,6 +814,7 @@ impl PySession {
         progress: Option<Py<PyAny>>,
         meter_area: Option<(f64, f64, f64, f64)>,
         deband: bool,
+        live: Option<Py<PyAny>>,
     ) -> PyResult<PyScanResult> {
         let focus = focus_from(focus.as_ref())?;
         let frame = rect(frame);
@@ -824,6 +838,16 @@ impl PySession {
                 );
                 recipe.supported(session.capabilities())?;
 
+                // The channels the scan pass will carry, in the order the
+                // decoder lays their planes out: the windows `scan_frame_with`
+                // is about to build, without moving anything
+                let live_ids: Vec<u8> = recipe
+                    .windows(session.capabilities(), frame)?
+                    .iter()
+                    .map(|w| w.id)
+                    .filter(|&id| Channel::from(id).is_color())
+                    .collect();
+
                 let mut buf = Samples::default();
                 let options = frame::Options {
                     exposures: locked.as_ref(),
@@ -832,15 +856,20 @@ impl PySession {
                     clean,
                     focus,
                 };
+                let mut seen = 0usize;
                 let scanned = block_on(frame::scan_frame_with(
                     session,
                     &recipe,
                     frame,
                     options,
                     &mut buf,
-                    |phase, p| match phase {
-                        Phase::Meter(pass) => report(&progress, "meter", pass, p),
-                        Phase::Scan => report(&progress, "scan", 0, p),
+                    |phase, p, s| match phase {
+                        Phase::Meter(pass) => {
+                            report_live(&progress, &live, &live_ids, &mut seen, "meter", pass, p, s)
+                        }
+                        Phase::Scan => {
+                            report_live(&progress, &live, &live_ids, &mut seen, "scan", 0, p, s)
+                        }
                     },
                 ))?;
 
@@ -918,7 +947,7 @@ impl PySession {
                     &recipe,
                     frame,
                     &metering,
-                    |pass, p| report(&progress, "meter", pass, p),
+                    |pass, p, _| report(&progress, "meter", pass, p),
                 ))?;
                 Ok(exposures
                     .iter()
@@ -1022,6 +1051,68 @@ fn report(on: &Option<Py<PyAny>>, phase: &str, pass: usize, p: Progress) -> Cont
             _ => ControlFlow::Continue(()),
         }
     })
+}
+
+/// [`report`], and hand `live` the color columns that have arrived since the last
+/// call
+///
+/// `seen` is how many columns the last call carried, which is what turns the
+/// buffer `scanner` has filled so far into a band of new ones. The planes are
+/// copied out of the buffer: what `on` is given has to outlive the callback, and
+/// the buffer is being written again by the time the next chunk lands
+fn report_live(
+    on: &Option<Py<PyAny>>,
+    live: &Option<Py<PyAny>>,
+    ids: &[u8],
+    seen: &mut usize,
+    phase: &str,
+    pass: usize,
+    p: Progress,
+    samples: &Samples,
+) -> ControlFlow<()> {
+    let flow = report(on, phase, pass, p);
+    let Some(live) = live else {
+        return flow;
+    };
+    if phase != "scan" {
+        return flow;
+    }
+    let (rows, cols) = (p.rows, p.cols);
+    let last = p.columns.min(cols);
+    if last <= *seen {
+        return flow;
+    }
+    let first = *seen;
+    *seen = last;
+    let width = last - first;
+
+    let bands: Vec<Vec<u16>> = samples
+        .colors
+        .iter()
+        .map(|plane| {
+            let mut band = Vec::with_capacity(rows * width);
+            for y in 0..rows {
+                band.extend_from_slice(&plane[y * cols + first..y * cols + last]);
+            }
+            band
+        })
+        .collect();
+
+    let cancelled = Python::attach(|py| {
+        let bands: HashMap<String, Py<PyArray2<u16>>> = ids
+            .iter()
+            .zip(bands)
+            .map(|(&id, band)| (channel_name(id), plane_to_numpy(py, band, rows, width)))
+            .collect();
+        let Ok(result) = live.call1(py, (last, cols, bands)) else {
+            return false;
+        };
+        matches!(result.extract::<bool>(py), Ok(false))
+    });
+    match cancelled {
+        true => ControlFlow::Break(()),
+        false => flow,
+    }
 }
 
 /// Convert a frame argument, `(top, left, bottom, right)`, to a `Rect`

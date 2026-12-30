@@ -599,7 +599,7 @@ class Session:
         or if the medium changed. Then call `discover_frames`. `format` and `film`
         are the arguments that `discover_frames` got
         """
-    def scan_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], dpi: typing.Optional[builtins.int] = None, samples: builtins.int = 1, superfine: builtins.bool = False, infrared: builtins.bool = False, clean: builtins.bool = False, film: typing.Optional[builtins.str] = None, format: typing.Optional[builtins.str] = None, base_density: typing.Optional[tuple[builtins.float, builtins.float, builtins.float]] = None, lock_white_balance: typing.Optional[builtins.bool] = None, exposures: typing.Optional[typing.Mapping[builtins.str, builtins.int]] = None, focus: typing.Optional[typing.Union[builtins.int, tuple[builtins.float, builtins.float], typing.Literal['auto', 'hold']]] = None, progress: typing.Optional[typing.Any] = None, meter_area: typing.Optional[tuple[builtins.float, builtins.float, builtins.float, builtins.float]] = None, deband: builtins.bool = True) -> ScanResult:
+    def scan_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], dpi: typing.Optional[builtins.int] = None, samples: builtins.int = 1, superfine: builtins.bool = False, infrared: builtins.bool = False, clean: builtins.bool = False, film: typing.Optional[builtins.str] = None, format: typing.Optional[builtins.str] = None, base_density: typing.Optional[tuple[builtins.float, builtins.float, builtins.float]] = None, lock_white_balance: typing.Optional[builtins.bool] = None, exposures: typing.Optional[typing.Mapping[builtins.str, builtins.int]] = None, focus: typing.Optional[typing.Union[builtins.int, tuple[builtins.float, builtins.float], typing.Literal['auto', 'hold']]] = None, progress: typing.Optional[typing.Any] = None, meter_area: typing.Optional[tuple[builtins.float, builtins.float, builtins.float, builtins.float]] = None, deband: builtins.bool = True, live: typing.Optional[typing.Any] = None) -> ScanResult:
         r"""
         Focus, meter, take the pass over `frame`, and optionally clean it
         
@@ -622,6 +622,18 @@ class Session:
         
         `deband` removes the bands that the CCD rows can leave in a multi-line
         scan. It does not change a single-line scan
+        
+        `live` is called while the scan pass fills, instead of being handed only
+        the finished frame: `live(columns, cols, bands)` where `columns` is how
+        many of the pass's `cols` feed columns are whole and `bands` is a dict of
+        the color planes that arrived since the last call, shaped `(rows, new
+        columns)` and keyed the way `ScanResult.colors` is. The rows are those of
+        the pass, so a band is `(rows, columns - previous columns)` and the whole
+        frame will be `(rows, cols)` when the pass ends. It runs on the
+        decoding thread like `progress`, so keep it quick, and returning `False`
+        cancels the pass as `progress` does. The metering passes do not call it
+        and the infrared plane is not carried: a band is raw, un-debanded,
+        un-cleaned samples
         """
     def meter_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], infrared: builtins.bool = False, film: typing.Optional[builtins.str] = None, format: typing.Optional[builtins.str] = None, base_density: typing.Optional[tuple[builtins.float, builtins.float, builtins.float]] = None, lock_white_balance: typing.Optional[builtins.bool] = None, progress: typing.Optional[typing.Any] = None, meter_area: typing.Optional[tuple[builtins.float, builtins.float, builtins.float, builtins.float]] = None) -> builtins.dict[builtins.str, builtins.int]:
         r"""

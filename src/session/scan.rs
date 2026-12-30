@@ -160,12 +160,16 @@ impl Session {
         timeout: Duration,
         samples: &mut Samples,
     ) -> Result<Pass, Error> {
-        self.scan_pass_with(windows, timeout, samples, |_| ControlFlow::Continue(()))
+        self.scan_pass_with(windows, timeout, samples, |_, _| ControlFlow::Continue(()))
             .await
     }
 
     /// The same as [`Self::scan_pass`], telling `on` how far along the pass is
     /// after every chunk and letting it cancel the pass by returning `Break`
+    ///
+    /// `on` is also handed the samples, so it can read what has been decoded so
+    /// far: [`Progress::columns`] is how many feed columns from the left are
+    /// whole, and the rest of the buffer is still as it was allocated
     ///
     /// `on` runs on the decoding thread between chunks, so anything slow in it
     /// is time the unit spends waiting for the next read with its buffer filling.
@@ -178,7 +182,7 @@ impl Session {
         windows: &[Window],
         timeout: Duration,
         samples: &mut Samples,
-        mut on: impl FnMut(Progress) -> ControlFlow<()>,
+        mut on: impl FnMut(Progress, &Samples) -> ControlFlow<()>,
     ) -> Result<Pass, Error> {
         let started = self.start_pass(windows, timeout).await?;
         let layout = started.layout.clone();
@@ -204,17 +208,21 @@ impl Session {
 
         // Strips and decodes one chunk, and says how far the pass has got
         let mut bytes = 0u64;
-        let mut decode = |chunk: &mut Vec<u8>| -> Result<Progress, Error> {
+        let mut decode = |chunk: &mut Vec<u8>, samples: &mut Samples| -> Result<Progress, Error> {
             bytes += chunk.len() as u64;
             strip_truncation(chunk, &mut truncation, &layout);
             let pushed = Instant::now();
             let decoded = decoder.push(chunk, samples);
             decoding += pushed.elapsed();
             decoded?;
+            let (rows, cols) = decoder.shape();
             Ok(Progress {
                 bytes,
                 total,
                 blocks: decoder.decoded(),
+                columns: decoder.columns(),
+                rows,
+                cols,
             })
         };
 
@@ -244,9 +252,9 @@ impl Session {
                     Ok(Chunk::End) | Err(_) => return Ok(()),
                     Ok(Chunk::Failed(e)) => return Err(e),
                 };
-                let decoded = decode(&mut chunk);
+                let decoded = decode(&mut chunk, samples)?;
                 let _ = empty_tx.send(chunk);
-                if on(decoded?).is_break() {
+                if on(decoded, samples).is_break() {
                     return Err(Error::Cancelled);
                 }
             }
@@ -269,7 +277,8 @@ impl Session {
                     Some(Err(e)) => return Err(e),
                     None => break,
                 }
-                if on(decode(&mut buf)?).is_break() {
+                let decoded = decode(&mut buf, samples)?;
+                if on(decoded, samples).is_break() {
                     return Err(Error::Cancelled);
                 }
             }
@@ -314,7 +323,7 @@ impl Session {
         samples: &mut Samples,
         film: Film,
     ) -> Result<Pass, Error> {
-        self.scan_thumbnail_with(samples, film, |_| ControlFlow::Continue(()))
+        self.scan_thumbnail_with(samples, film, |_, _| ControlFlow::Continue(()))
             .await
     }
 
@@ -323,7 +332,7 @@ impl Session {
         &mut self,
         samples: &mut Samples,
         film: Film,
-        on: impl FnMut(Progress) -> ControlFlow<()>,
+        on: impl FnMut(Progress, &Samples) -> ControlFlow<()>,
     ) -> Result<Pass, Error> {
         if !crate::scan::thumbnail::available(self.capabilities()) {
             return Err(Error::Unsupported {

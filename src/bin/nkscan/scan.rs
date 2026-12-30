@@ -315,7 +315,7 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
                 frame,
                 options,
                 &mut samples,
-                |phase, p| {
+                |phase, p, _| {
                     match phase {
                         Phase::Meter(pass) => {
                             // Each pass starts again, so show which pass it is

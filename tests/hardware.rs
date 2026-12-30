@@ -102,7 +102,7 @@ fn a_frame_scanned_twice_comes_back_in_the_same_place() {
                 frame,
                 Options::default(),
                 &mut samples,
-                |_, _| ControlFlow::Continue(()),
+                |_, _, _| ControlFlow::Continue(()),
             )
             .await
             .expect("scan");
@@ -159,11 +159,12 @@ fn a_frame_scans_at_the_exposures_metered_for_it() {
         };
 
         let metering = nkscan::scan::meter::Metering::new(Film::Negative);
-        let metered = frame::meter_frame_with(&mut session, &recipe, frame, &metering, |_, _| {
-            ControlFlow::Continue(())
-        })
-        .await
-        .expect("metering");
+        let metered =
+            frame::meter_frame_with(&mut session, &recipe, frame, &metering, |_, _, _| {
+                ControlFlow::Continue(())
+            })
+            .await
+            .expect("metering");
         assert_eq!(metered.iter().count(), 3, "every color channel is metered");
 
         let scanned = frame::scan_frame_with(
@@ -175,7 +176,7 @@ fn a_frame_scans_at_the_exposures_metered_for_it() {
                 ..Options::default()
             },
             &mut samples,
-            |_, _| ControlFlow::Continue(()),
+            |_, _, _| ControlFlow::Continue(()),
         )
         .await
         .expect("scan");

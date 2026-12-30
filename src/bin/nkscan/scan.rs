@@ -227,17 +227,18 @@ async fn run_cancellable(session: &mut Session, args: cli::Scan) -> anyhow::Resu
             }
             None => {
                 let mut bar: Option<ProgressBar> = None;
-                let discovery = framing::discover_with(session, format, film, &mut samples, |p| {
-                    if takes_pass {
-                        report(&mut bar, || "thumbnail".into(), p);
-                    }
-                    if cancel::requested() {
-                        ControlFlow::Break(())
-                    } else {
-                        ControlFlow::Continue(())
-                    }
-                })
-                .await?;
+                let discovery =
+                    framing::discover_with(session, format, film, &mut samples, |p, _| {
+                        if takes_pass {
+                            report(&mut bar, || "thumbnail".into(), p);
+                        }
+                        if cancel::requested() {
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
+                        }
+                    })
+                    .await?;
                 if let Some(bar) = bar {
                     crate::progress::done(bar);
                 }

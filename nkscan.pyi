@@ -574,7 +574,7 @@ class Session:
         Use this if scans show bands after the unit is on for a long time. It can take 2 minutes.
         Raises `MediaError` if film or a holder is loaded
         """
-    def discover_frames(self, format: typing.Optional[builtins.str] = None, film: typing.Optional[builtins.str] = None, progress: typing.Optional[typing.Any] = None) -> Discovery:
+    def discover_frames(self, format: typing.Optional[builtins.str] = None, film: typing.Optional[builtins.str] = None, progress: typing.Optional[typing.Any] = None, live: typing.Optional[typing.Any] = None) -> Discovery:
         r"""
         Find every frame on whatever is loaded
         

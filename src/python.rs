@@ -674,13 +674,14 @@ impl PySession {
     /// rectangle handed to `scan_frame` needs no match in it, so a nudged one
     /// works the same as a detected one, just slower if the stage has to home
     /// first to reach it
-    #[pyo3(signature = (format=None, film=None, progress=None))]
+    #[pyo3(signature = (format=None, film=None, progress=None, live=None))]
     fn discover_frames(
         &self,
         py: Python<'_>,
         format: Option<&str>,
         film: Option<&str>,
         progress: Option<Py<PyAny>>,
+        live: Option<Py<PyAny>>,
     ) -> PyResult<PyDiscovery> {
         let format = format_from_name(format)?;
         let film = film.map(film_from_name).transpose()?.unwrap_or_default();
@@ -688,12 +689,25 @@ impl PySession {
         let (discovery, samples, cache) = py.detach(move || {
             self.with(|session| {
                 let mut samples = Samples::default();
+                // the thumbnail pass's colour channels, in the order the
+                // decoder lays their planes out; empty where the unit has no
+                // thumbnail pass to show
+                let live_ids: Vec<u8> = crate::scan::thumbnail::windows(session.capabilities())
+                    .map(|windows| {
+                        windows
+                            .iter()
+                            .map(|w| w.id)
+                            .filter(|&id| Channel::from(id).is_color())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut seen = 0usize;
                 let discovery = block_on(framing::discover_with(
                     session,
                     format,
                     film,
                     &mut samples,
-                    |p| report(&progress, "discover", 0, p),
+                    |p, s| report_live(&progress, &live, &live_ids, &mut seen, "discover", 0, p, s),
                 ))?;
                 let cache = discovery.to_bytes(session.capabilities(), film, format, &samples)?;
                 Ok((discovery, samples, cache))
@@ -1074,7 +1088,12 @@ fn report_live(
     let Some(live) = live else {
         return flow;
     };
-    if phase != "scan" {
+    // the thumbnail pass carries colour planes too and is a picture the window
+    // shows filling; metering carries no picture worth showing
+    if phase != "scan" && phase != "discover" {
+        return flow;
+    }
+    if ids.is_empty() {
         return flow;
     }
     let (rows, cols) = (p.rows, p.cols);

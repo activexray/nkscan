@@ -689,9 +689,8 @@ impl PySession {
         let (discovery, samples, cache) = py.detach(move || {
             self.with(|session| {
                 let mut samples = Samples::default();
-                // the thumbnail pass's colour channels, in the order the
-                // decoder lays their planes out; empty where the unit has no
-                // thumbnail pass to show
+                // the thumbnail pass's color channels in decoder plane order;
+                // empty when the unit has no thumbnail pass
                 let live_ids: Vec<u8> = crate::scan::thumbnail::windows(session.capabilities())
                     .map(|windows| {
                         windows
@@ -779,17 +778,10 @@ impl PySession {
     /// `deband` removes the bands that the CCD rows can leave in a multi-line
     /// scan. It does not change a single-line scan
     ///
-    /// `live` is called while the scan pass fills, instead of being handed only
-    /// the finished frame: `live(columns, cols, bands)` where `columns` is how
-    /// many of the pass's `cols` feed columns are whole and `bands` is a dict of
-    /// the color planes that arrived since the last call, shaped `(rows, new
-    /// columns)` and keyed the way `ScanResult.colors` is. The rows are those of
-    /// the pass, so a band is `(rows, columns - previous columns)` and the whole
-    /// frame will be `(rows, cols)` when the pass ends. It runs on the
-    /// decoding thread like `progress`, so keep it quick, and returning `False`
-    /// cancels the pass as `progress` does. The metering passes do not call it
-    /// and the infrared plane is not carried: a band is raw, un-debanded,
-    /// un-cleaned samples
+    /// `live(columns, cols, bands)` is called as the pass decodes: `bands` maps the
+    /// `ScanResult.colors` keys to `(rows, new columns)` uint16 arrays. It runs on
+    /// the decoding thread like `progress`, and `False` cancels the pass. Metering
+    /// passes do not call it. A band is raw, uncleaned samples
     #[pyo3(signature = (
         frame,
         dpi=None,
@@ -852,9 +844,8 @@ impl PySession {
                 );
                 recipe.supported(session.capabilities())?;
 
-                // The channels the scan pass will carry, in the order the
-                // decoder lays their planes out: the windows `scan_frame_with`
-                // is about to build, without moving anything
+                // the color windows that `scan_frame_with` will use, in decoder
+                // plane order; reading them here does not move the unit
                 let live_ids: Vec<u8> = recipe
                     .windows(session.capabilities(), frame)?
                     .iter()
@@ -1067,13 +1058,11 @@ fn report(on: &Option<Py<PyAny>>, phase: &str, pass: usize, p: Progress) -> Cont
     })
 }
 
-/// [`report`], and hand `live` the color columns that have arrived since the last
-/// call
-///
-/// `seen` is how many columns the last call carried, which is what turns the
-/// buffer `scanner` has filled so far into a band of new ones. The planes are
-/// copied out of the buffer: what `on` is given has to outlive the callback, and
-/// the buffer is being written again by the time the next chunk lands
+/// [`report`], then give `live` the color columns decoded since the last call.
+/// `seen` is the column count of that call, so the filled buffer becomes a band
+/// of new columns. The planes are copied because the buffer is written again
+/// before the next chunk arrives
+#[allow(clippy::too_many_arguments)]
 fn report_live(
     on: &Option<Py<PyAny>>,
     live: &Option<Py<PyAny>>,
@@ -1088,8 +1077,7 @@ fn report_live(
     let Some(live) = live else {
         return flow;
     };
-    // the thumbnail pass carries colour planes too and is a picture the window
-    // shows filling; metering carries no picture worth showing
+    // the scan and discover passes have color planes to show; metering has none
     if phase != "scan" && phase != "discover" {
         return flow;
     }

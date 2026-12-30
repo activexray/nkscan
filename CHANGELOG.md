@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `Decoder::columns()` reports the number of feed columns written into the samples so far.
+- `Progress` has `columns`, `rows` and `cols`, which give the geometry of the decoded part of the pass.
+- `Session.scan_frame` and `Session.discover_frames` take a `live` callback. It receives `(columns, cols, bands)` for the color columns decoded since the previous call, so a caller can show a frame or a strip while it is read. A band is raw samples.
+
+### Changed
+
+- **Breaking:** the progress callbacks of `scan_pass_with`, `discover_with`, `scan_frame_with`, `autoexpose_frame_with` and `meter_frame_with` also receive `&Samples`, so a callback can read the decoded part of the pass.
+
 ## [0.24.1]
 
 ### Fixed

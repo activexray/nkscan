@@ -249,6 +249,26 @@ def on_progress(phase, pass_number, bytes_done, bytes_total):
 session.scan_frame(frame, progress=on_progress)
 ```
 
+## Live samples
+
+Both `discover_frames` and `scan_frame` also take a `live` callback.
+It receives the color columns that the decoder has written since the previous call, so an application can show a frame or a strip while the unit reads it.
+The columns arrive from the left, so the part of the buffer that `Progress.columns` counts is whole.
+
+```python
+def on_live(columns, cols, bands):
+    # bands maps "red", "green", "blue" to (rows, new columns) uint16 arrays
+    for name, band in bands.items():
+        canvas[:, columns - band.shape[1]:columns] = band
+
+session.scan_frame(frame, live=on_live)
+```
+
+`live` runs on the decoding thread, as `progress` does, so keep it quick or copy the band into a queue for another thread.
+Returning `False` cancels the pass.
+A metering pass does not call `live`.
+A band holds raw samples: the infrared plane, debanding and dust removal are not applied.
+
 ## Logging
 
 `nkscan.init_logging(level, path)` sends the library's log to stderr, or appends it to `path`. Call it again to change the level or the file, or with `"off"` to stop:

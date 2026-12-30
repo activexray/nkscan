@@ -27,7 +27,7 @@ use crate::{
         frame::{self, Phase},
         framing::{self, Framing},
         meter::{Area, Metering},
-        pass::Progress,
+        pass::{self, Progress},
         profile::{self, Film},
         window::{MAX_SAMPLES, Recipe},
     },
@@ -1085,24 +1085,14 @@ fn report_live(
         return flow;
     }
     let (rows, cols) = (p.rows, p.cols);
-    let last = p.columns.min(cols);
-    if last <= *seen {
+    let Some((first, last)) = pass::live_columns(seen, p.columns, cols) else {
         return flow;
-    }
-    let first = *seen;
-    *seen = last;
+    };
     let width = last - first;
-
     let bands: Vec<Vec<u16>> = samples
         .colors
         .iter()
-        .map(|plane| {
-            let mut band = Vec::with_capacity(rows * width);
-            for y in 0..rows {
-                band.extend_from_slice(&plane[y * cols + first..y * cols + last]);
-            }
-            band
-        })
+        .map(|plane| pass::band(plane, rows, cols, first, last))
         .collect();
 
     let cancelled = Python::attach(|py| {

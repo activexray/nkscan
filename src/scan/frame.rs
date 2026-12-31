@@ -80,20 +80,23 @@ pub async fn scan_frame(
     options: Options<'_>,
     samples: &mut Samples,
 ) -> Result<Scanned, Error> {
-    scan_frame_with(session, recipe, frame, options, samples, |_, _| {
+    scan_frame_with(session, recipe, frame, options, samples, |_, _, _| {
         ControlFlow::Continue(())
     })
     .await
 }
 
 /// The same as [`scan_frame`], with `on` told which [`Phase`] is running and able to cancel it by returning `Break`
+///
+/// `on` is also handed the samples, as for [`Session::scan_pass_with`](crate::session::Session::scan_pass_with):
+/// what [`Progress::columns`] says is filled is whole, the rest is untouched
 pub async fn scan_frame_with(
     session: &mut Session,
     recipe: &Recipe,
     frame: Rect,
     options: Options<'_>,
     samples: &mut Samples,
-    mut on: impl FnMut(Phase, Progress) -> ControlFlow<()>,
+    mut on: impl FnMut(Phase, Progress, &Samples) -> ControlFlow<()>,
 ) -> Result<Scanned, Error> {
     let (pass, exposures, focused, focus_position) = at_frame(session, frame, async |session| {
         let (focused, focus_position) = focus_on(session, frame, options.focus).await?;
@@ -102,8 +105,8 @@ pub async fn scan_frame_with(
             Some(locked) => locked.clone(),
             None => {
                 session
-                    .autoexpose_frame_with(frame, recipe, &options.metering, |pass, p| {
-                        on(Phase::Meter(pass), p)
+                    .autoexpose_frame_with(frame, recipe, &options.metering, |pass, p, s| {
+                        on(Phase::Meter(pass), p, s)
                     })
                     .await?
             }
@@ -113,7 +116,9 @@ pub async fn scan_frame_with(
         exposures.apply(&mut windows);
 
         let pass = session
-            .scan_pass_with(&windows, SCAN_TIMEOUT, samples, |p| on(Phase::Scan, p))
+            .scan_pass_with(&windows, SCAN_TIMEOUT, samples, |p, s| {
+                on(Phase::Scan, p, s)
+            })
             .await?;
         Ok((pass, exposures, focused, focus_position))
     })
@@ -155,7 +160,7 @@ pub async fn meter_frame_with(
     recipe: &Recipe,
     frame: Rect,
     metering: &Metering,
-    on: impl FnMut(usize, Progress) -> ControlFlow<()>,
+    on: impl FnMut(usize, Progress, &Samples) -> ControlFlow<()>,
 ) -> Result<Exposures, Error> {
     at_frame(session, frame, async |session| {
         session

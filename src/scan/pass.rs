@@ -78,6 +78,42 @@ pub struct Progress {
     pub total: u64,
     /// Blocks the decoder has unscrambled
     pub blocks: usize,
+    /// Feed columns the decoder has written into the samples so far
+    ///
+    /// The samples are filled left to right, so this is how much of the image
+    /// is real and how much is still as the buffer was allocated
+    pub columns: usize,
+    /// Image rows and columns of the pass being read: the sensor and the feed
+    pub rows: usize,
+    pub cols: usize,
+}
+
+/// The columns a live callback has not been given yet
+///
+/// `seen` is the column count the previous call was given, and is left at
+/// `last`. `columns` is clipped to `cols`, because a short pass can report more
+/// columns than the layout holds. `None` when there is nothing new
+pub fn live_columns(seen: &mut usize, columns: usize, cols: usize) -> Option<(usize, usize)> {
+    let last = columns.min(cols);
+    if last <= *seen {
+        return None;
+    }
+    let first = *seen;
+    *seen = last;
+    Some((first, last))
+}
+
+/// Copy the columns `first..last` of every row of one plane into a band
+///
+/// The band is `(rows, last - first)` row-major, the shape the live callback is
+/// given for each color channel
+pub fn band(plane: &[u16], rows: usize, cols: usize, first: usize, last: usize) -> Vec<u16> {
+    let width = last - first;
+    let mut out = Vec::with_capacity(rows * width);
+    for y in 0..rows {
+        out.extend_from_slice(&plane[y * cols + first..y * cols + last]);
+    }
+    out
 }
 
 /// Build a decoder for a scan pass, applying CCD correction only for multi-line
@@ -93,5 +129,40 @@ pub fn decoder<'a>(
     }) {
         Some(curves) => Ok(decoder.correcting(curves)),
         None => Ok(decoder),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn live_columns_advances_once_per_new_block() {
+        let mut seen = 0;
+        // two blocks, then a repeat, then the rest, then more than the pass holds
+        assert_eq!(live_columns(&mut seen, 100, 240), Some((0, 100)));
+        assert_eq!(live_columns(&mut seen, 200, 240), Some((100, 200)));
+        assert_eq!(live_columns(&mut seen, 200, 240), None);
+        assert_eq!(live_columns(&mut seen, 240, 240), Some((200, 240)));
+        assert_eq!(live_columns(&mut seen, 300, 240), None);
+        assert_eq!(seen, 240);
+    }
+
+    #[test]
+    fn live_columns_clips_to_the_pass_width() {
+        let mut seen = 0;
+        assert_eq!(live_columns(&mut seen, 500, 240), Some((0, 240)));
+        assert_eq!(seen, 240);
+    }
+
+    #[test]
+    fn a_band_holds_the_new_columns_of_every_row() {
+        // 3 rows, 5 columns, row-major: value = y * 10 + x
+        let plane: Vec<u16> = (0..3)
+            .flat_map(|y| (0..5).map(move |x| y * 10 + x))
+            .collect();
+        assert_eq!(band(&plane, 3, 5, 2, 4), vec![2, 3, 12, 13, 22, 23]);
+        // the whole plane through one call is the plane itself
+        assert_eq!(band(&plane, 3, 5, 0, 5), plane);
     }
 }

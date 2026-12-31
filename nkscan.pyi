@@ -574,7 +574,7 @@ class Session:
         Use this if scans show bands after the unit is on for a long time. It can take 2 minutes.
         Raises `MediaError` if film or a holder is loaded
         """
-    def discover_frames(self, format: typing.Optional[builtins.str] = None, film: typing.Optional[builtins.str] = None, progress: typing.Optional[typing.Any] = None) -> Discovery:
+    def discover_frames(self, format: typing.Optional[builtins.str] = None, film: typing.Optional[builtins.str] = None, progress: typing.Optional[typing.Any] = None, live: typing.Optional[typing.Any] = None) -> Discovery:
         r"""
         Find every frame on whatever is loaded
         
@@ -599,7 +599,7 @@ class Session:
         or if the medium changed. Then call `discover_frames`. `format` and `film`
         are the arguments that `discover_frames` got
         """
-    def scan_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], dpi: typing.Optional[builtins.int] = None, samples: builtins.int = 1, superfine: builtins.bool = False, infrared: builtins.bool = False, clean: builtins.bool = False, film: typing.Optional[builtins.str] = None, format: typing.Optional[builtins.str] = None, base_density: typing.Optional[tuple[builtins.float, builtins.float, builtins.float]] = None, lock_white_balance: typing.Optional[builtins.bool] = None, exposures: typing.Optional[typing.Mapping[builtins.str, builtins.int]] = None, focus: typing.Optional[typing.Union[builtins.int, tuple[builtins.float, builtins.float], typing.Literal['auto', 'hold']]] = None, progress: typing.Optional[typing.Any] = None, meter_area: typing.Optional[tuple[builtins.float, builtins.float, builtins.float, builtins.float]] = None, deband: builtins.bool = True) -> ScanResult:
+    def scan_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], dpi: typing.Optional[builtins.int] = None, samples: builtins.int = 1, superfine: builtins.bool = False, infrared: builtins.bool = False, clean: builtins.bool = False, film: typing.Optional[builtins.str] = None, format: typing.Optional[builtins.str] = None, base_density: typing.Optional[tuple[builtins.float, builtins.float, builtins.float]] = None, lock_white_balance: typing.Optional[builtins.bool] = None, exposures: typing.Optional[typing.Mapping[builtins.str, builtins.int]] = None, focus: typing.Optional[typing.Union[builtins.int, tuple[builtins.float, builtins.float], typing.Literal['auto', 'hold']]] = None, progress: typing.Optional[typing.Any] = None, meter_area: typing.Optional[tuple[builtins.float, builtins.float, builtins.float, builtins.float]] = None, deband: builtins.bool = True, live: typing.Optional[typing.Any] = None) -> ScanResult:
         r"""
         Focus, meter, take the pass over `frame`, and optionally clean it
         
@@ -622,6 +622,11 @@ class Session:
         
         `deband` removes the bands that the CCD rows can leave in a multi-line
         scan. It does not change a single-line scan
+        
+        `live(columns, cols, bands)` is called as the pass decodes: `bands` maps the
+        `ScanResult.colors` keys to `(rows, new columns)` uint16 arrays. It runs on
+        the decoding thread like `progress`, and `False` cancels the pass. Metering
+        passes do not call it. A band is raw, uncleaned samples
         """
     def meter_frame(self, frame: tuple[builtins.int, builtins.int, builtins.int, builtins.int], infrared: builtins.bool = False, film: typing.Optional[builtins.str] = None, format: typing.Optional[builtins.str] = None, base_density: typing.Optional[tuple[builtins.float, builtins.float, builtins.float]] = None, lock_white_balance: typing.Optional[builtins.bool] = None, progress: typing.Optional[typing.Any] = None, meter_area: typing.Optional[tuple[builtins.float, builtins.float, builtins.float, builtins.float]] = None) -> builtins.dict[builtins.str, builtins.int]:
         r"""

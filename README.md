@@ -34,6 +34,23 @@ We have the package defined in the flake, so you can add this to your personal c
 To use the library from Python, install it with `pip install nkscan`.
 Refer to [PYTHON.md](PYTHON.md) for the API and examples.
 
+#### Building the Python extension from a checkout
+
+Use [maturin](https://maturin.rs): `pip install maturin`, then
+`maturin build --release`.  The extension links against libpython.  On a system
+that ships only the versioned runtime library (Debian/Ubuntu without
+`python3-dev`: `libpython3.13.so.1` but no `libpython3.13.so`) the link fails
+with `rust-lld: error: unable to find library -lpython3.13`.  Install
+`python3-dev`, or give the linker a directory holding a symlink:
+
+```bash
+mkdir -p /tmp/pylib
+ln -sf /usr/lib/x86_64-linux-gnu/libpython3.13.so.1 /tmp/pylib/libpython3.13.so
+RUSTFLAGS="-L /tmp/pylib" maturin build --release
+```
+
+(`PYO3_PYTHON` pointing at a Python with the development library works too.)
+
 ## Example
 
 Say I'm batch scanning 6x6 color negatives on my Coolscan 9000 (the only Nikon scanner attached to my computer).

@@ -34,7 +34,7 @@ impl Session {
         recipe: &Recipe,
         metering: &Metering,
     ) -> Result<Exposures, Error> {
-        self.autoexpose_frame_with(frame, recipe, metering, |_, _| ControlFlow::Continue(()))
+        self.autoexpose_frame_with(frame, recipe, metering, |_, _, _| ControlFlow::Continue(()))
             .await
     }
 
@@ -45,7 +45,7 @@ impl Session {
         frame: Rect,
         recipe: &Recipe,
         metering: &Metering,
-        on: impl FnMut(usize, Progress) -> ControlFlow<()>,
+        on: impl FnMut(usize, Progress, &Samples) -> ControlFlow<()>,
     ) -> Result<Exposures, Error> {
         let windows = recipe
             .metering(self.capabilities())
@@ -68,7 +68,7 @@ impl Session {
         windows: &[Window],
         metering: &Metering,
     ) -> Result<Exposures, Error> {
-        self.autoexpose_with(windows, metering, |_, _| ControlFlow::Continue(()))
+        self.autoexpose_with(windows, metering, |_, _, _| ControlFlow::Continue(()))
             .await
     }
 
@@ -80,7 +80,7 @@ impl Session {
         &mut self,
         windows: &[Window],
         metering: &Metering,
-        mut on: impl FnMut(usize, Progress) -> ControlFlow<()>,
+        mut on: impl FnMut(usize, Progress, &Samples) -> ControlFlow<()>,
     ) -> Result<Exposures, Error> {
         let mechanism = AutoExposure::choose(self.capabilities(), metering)?;
         debug!(?mechanism, "metering");
@@ -125,7 +125,7 @@ impl Session {
                 let mut samples = Samples::default();
                 for pass in 1.. {
                     let taken = self
-                        .scan_pass_with(&windows, PASS_TIMEOUT, &mut samples, |p| on(pass, p))
+                        .scan_pass_with(&windows, PASS_TIMEOUT, &mut samples, |p, s| on(pass, p, s))
                         .await?;
                     let image = Image::new(&taken.layout, &samples)?;
                     let step = metering.step(self.capabilities(), &image, &windows, &base, pass)?;

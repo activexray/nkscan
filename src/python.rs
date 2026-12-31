@@ -27,7 +27,7 @@ use crate::{
         frame::{self, Phase},
         framing::{self, Framing},
         meter::{Area, Metering},
-        pass::Progress,
+        pass::{self, Progress},
         profile::{self, Film},
         window::{MAX_SAMPLES, Recipe},
     },
@@ -674,13 +674,14 @@ impl PySession {
     /// rectangle handed to `scan_frame` needs no match in it, so a nudged one
     /// works the same as a detected one, just slower if the stage has to home
     /// first to reach it
-    #[pyo3(signature = (format=None, film=None, progress=None))]
+    #[pyo3(signature = (format=None, film=None, progress=None, live=None))]
     fn discover_frames(
         &self,
         py: Python<'_>,
         format: Option<&str>,
         film: Option<&str>,
         progress: Option<Py<PyAny>>,
+        live: Option<Py<PyAny>>,
     ) -> PyResult<PyDiscovery> {
         let format = format_from_name(format)?;
         let film = film.map(film_from_name).transpose()?.unwrap_or_default();
@@ -688,12 +689,24 @@ impl PySession {
         let (discovery, samples, cache) = py.detach(move || {
             self.with(|session| {
                 let mut samples = Samples::default();
+                // the thumbnail pass's color channels in decoder plane order;
+                // empty when the unit has no thumbnail pass
+                let live_ids: Vec<u8> = crate::scan::thumbnail::windows(session.capabilities())
+                    .map(|windows| {
+                        windows
+                            .iter()
+                            .map(|w| w.id)
+                            .filter(|&id| Channel::from(id).is_color())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let mut seen = 0usize;
                 let discovery = block_on(framing::discover_with(
                     session,
                     format,
                     film,
                     &mut samples,
-                    |p| report(&progress, "discover", 0, p),
+                    |p, s| report_live(&progress, &live, &live_ids, &mut seen, "discover", 0, p, s),
                 ))?;
                 let cache = discovery.to_bytes(session.capabilities(), film, format, &samples)?;
                 Ok((discovery, samples, cache))
@@ -764,6 +777,11 @@ impl PySession {
     ///
     /// `deband` removes the bands that the CCD rows can leave in a multi-line
     /// scan. It does not change a single-line scan
+    ///
+    /// `live(columns, cols, bands)` is called as the pass decodes: `bands` maps the
+    /// `ScanResult.colors` keys to `(rows, new columns)` uint16 arrays. It runs on
+    /// the decoding thread like `progress`, and `False` cancels the pass. Metering
+    /// passes do not call it. A band is raw, uncleaned samples
     #[pyo3(signature = (
         frame,
         dpi=None,
@@ -780,6 +798,7 @@ impl PySession {
         progress=None,
         meter_area=None,
         deband=true,
+        live=None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn scan_frame(
@@ -801,6 +820,7 @@ impl PySession {
         progress: Option<Py<PyAny>>,
         meter_area: Option<(f64, f64, f64, f64)>,
         deband: bool,
+        live: Option<Py<PyAny>>,
     ) -> PyResult<PyScanResult> {
         let focus = focus_from(focus.as_ref())?;
         let frame = rect(frame);
@@ -824,6 +844,15 @@ impl PySession {
                 );
                 recipe.supported(session.capabilities())?;
 
+                // the color windows that `scan_frame_with` will use, in decoder
+                // plane order; reading them here does not move the unit
+                let live_ids: Vec<u8> = recipe
+                    .windows(session.capabilities(), frame)?
+                    .iter()
+                    .map(|w| w.id)
+                    .filter(|&id| Channel::from(id).is_color())
+                    .collect();
+
                 let mut buf = Samples::default();
                 let options = frame::Options {
                     exposures: locked.as_ref(),
@@ -832,15 +861,20 @@ impl PySession {
                     clean,
                     focus,
                 };
+                let mut seen = 0usize;
                 let scanned = block_on(frame::scan_frame_with(
                     session,
                     &recipe,
                     frame,
                     options,
                     &mut buf,
-                    |phase, p| match phase {
-                        Phase::Meter(pass) => report(&progress, "meter", pass, p),
-                        Phase::Scan => report(&progress, "scan", 0, p),
+                    |phase, p, s| match phase {
+                        Phase::Meter(pass) => {
+                            report_live(&progress, &live, &live_ids, &mut seen, "meter", pass, p, s)
+                        }
+                        Phase::Scan => {
+                            report_live(&progress, &live, &live_ids, &mut seen, "scan", 0, p, s)
+                        }
                     },
                 ))?;
 
@@ -918,7 +952,7 @@ impl PySession {
                     &recipe,
                     frame,
                     &metering,
-                    |pass, p| report(&progress, "meter", pass, p),
+                    |pass, p, _| report(&progress, "meter", pass, p),
                 ))?;
                 Ok(exposures
                     .iter()
@@ -1022,6 +1056,60 @@ fn report(on: &Option<Py<PyAny>>, phase: &str, pass: usize, p: Progress) -> Cont
             _ => ControlFlow::Continue(()),
         }
     })
+}
+
+/// [`report`], then give `live` the color columns decoded since the last call.
+/// `seen` is the column count of that call, so the filled buffer becomes a band
+/// of new columns. The planes are copied because the buffer is written again
+/// before the next chunk arrives
+#[allow(clippy::too_many_arguments)]
+fn report_live(
+    on: &Option<Py<PyAny>>,
+    live: &Option<Py<PyAny>>,
+    ids: &[u8],
+    seen: &mut usize,
+    phase: &str,
+    pass: usize,
+    p: Progress,
+    samples: &Samples,
+) -> ControlFlow<()> {
+    let flow = report(on, phase, pass, p);
+    let Some(live) = live else {
+        return flow;
+    };
+    // the scan and discover passes have color planes to show; metering has none
+    if phase != "scan" && phase != "discover" {
+        return flow;
+    }
+    if ids.is_empty() {
+        return flow;
+    }
+    let (rows, cols) = (p.rows, p.cols);
+    let Some((first, last)) = pass::live_columns(seen, p.columns, cols) else {
+        return flow;
+    };
+    let width = last - first;
+    let bands: Vec<Vec<u16>> = samples
+        .colors
+        .iter()
+        .map(|plane| pass::band(plane, rows, cols, first, last))
+        .collect();
+
+    let cancelled = Python::attach(|py| {
+        let bands: HashMap<String, Py<PyArray2<u16>>> = ids
+            .iter()
+            .zip(bands)
+            .map(|(&id, band)| (channel_name(id), plane_to_numpy(py, band, rows, width)))
+            .collect();
+        let Ok(result) = live.call1(py, (last, cols, bands)) else {
+            return false;
+        };
+        matches!(result.extract::<bool>(py), Ok(false))
+    });
+    match cancelled {
+        true => ControlFlow::Break(()),
+        false => flow,
+    }
 }
 
 /// Convert a frame argument, `(top, left, bottom, right)`, to a `Rect`

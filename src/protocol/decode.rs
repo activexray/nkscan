@@ -517,6 +517,15 @@ impl<'a> Decoder<'a> {
         self.done
     }
 
+    /// Feed columns the decoder has written into the samples so far
+    ///
+    /// A block is `gap * ccd_lines` columns wide and they arrive in order, so
+    /// every column left of this is whole and every column right of it is still
+    /// as the buffer was allocated
+    pub fn columns(&self) -> usize {
+        (self.done * self.ordering.gap * self.ordering.ccd_lines).min(self.ordering.cols)
+    }
+
     /// Whether every block the layout promised arrived
     pub fn complete(&self) -> bool {
         self.done == self.ordering.blocks()
@@ -890,6 +899,32 @@ mod transposed {
                 }
             }
         }
+    }
+
+    /// `columns` counts the feed columns the decoder has written: whole blocks
+    /// from the left, nothing for a partial one, and the whole width once the
+    /// pass is done
+    #[test]
+    fn columns_count_the_feed_columns_written() {
+        let (rows, stages, gap) = (2usize, 4usize, 2u32);
+        let l = layout(rows as u32, stages as u32, gap, vec![1, 2, 3], 1);
+        let (mut d, mut samples) = buffers(&l);
+        let (_, cols) = d.shape();
+        assert_eq!(cols, 12);
+        assert_eq!(d.columns(), 0);
+
+        let all = stream(stages, 3, rows, 3);
+        let block = all.len() / 2;
+        // One byte short of a block is still no whole column
+        d.push(&all[..block - 1], &mut samples).unwrap();
+        assert_eq!(d.columns(), 0, "part of a block writes nothing");
+        d.push(&all[block - 1..block], &mut samples).unwrap();
+        assert_eq!(d.columns(), 6, "a block is a gap of 2 over 3 CCD rows");
+        assert!(!d.complete());
+
+        d.push(&all[block..], &mut samples).unwrap();
+        assert!(d.complete());
+        assert_eq!(d.columns(), cols);
     }
 
     /// Infrared sits after the first color triple and is not repeated, so a

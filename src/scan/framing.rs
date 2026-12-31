@@ -338,13 +338,9 @@ pub async fn discover(
     film: Film,
     samples: &mut Samples,
 ) -> Result<Discovery, Error> {
-    discover_with(
-        session,
-        format,
-        film,
-        samples,
-        |_| ControlFlow::Continue(()),
-    )
+    discover_with(session, format, film, samples, |_, _| {
+        ControlFlow::Continue(())
+    })
     .await
 }
 
@@ -359,7 +355,7 @@ pub async fn discover_with(
     format: Option<FilmFormat>,
     film: Film,
     samples: &mut Samples,
-    on: impl FnMut(Progress) -> ControlFlow<()>,
+    mut on: impl FnMut(Progress, &Samples) -> ControlFlow<()>,
 ) -> Result<Discovery, Error> {
     // Only the two mechanisms below need it, but both need it before they move
     let need_format = |session: &Session| FilmFormat::resolve(format, session.capabilities());
@@ -378,7 +374,9 @@ pub async fn discover_with(
             info!(frames = found.len(), "published frames");
             let (thumbnail, line_pitch, column_addresses, row_addresses, base_density) =
                 if mechanism.takes_thumbnail(session.capabilities()) {
-                    let pass = session.scan_thumbnail_with(samples, film, on).await?;
+                    let pass = session
+                        .scan_thumbnail_with(samples, film, |p, s| on(p, s))
+                        .await?;
                     let base_density = base_density(session, &pass.image(samples)?, film).await;
                     let caps = session.capabilities();
                     let pitch = thumbnail::LinePitch::of(&pass);
@@ -407,7 +405,9 @@ pub async fn discover_with(
         }
         Framing::Thumbnail => {
             let format = need_format(session)?;
-            let pass = session.scan_thumbnail_with(samples, film, on).await?;
+            let pass = session
+                .scan_thumbnail_with(samples, film, |p, s| on(p, s))
+                .await?;
             debug!(
                 rows = pass.rows,
                 cols = pass.cols,
@@ -456,7 +456,9 @@ pub async fn discover_with(
             let _ = session.read_perforations().await?;
             let _ = session.read_boundaries_type2().await;
 
-            let mut pass = session.scan_thumbnail_with(samples, film, on).await?;
+            let mut pass = session
+                .scan_thumbnail_with(samples, film, |p, s| on(p, s))
+                .await?;
             debug!(
                 rows = pass.rows,
                 cols = pass.cols,
